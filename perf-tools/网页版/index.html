@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:,">
+<title>恶魔与精灵 %VERSION% 网页测试版</title>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#07131d;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;overscroll-behavior:none}
+canvas#game{position:fixed;left:0;top:0;display:block;touch-action:none}
+#load{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;color:#f6f1dc;font:15px/1.6 -apple-system,"PingFang SC",sans-serif;text-align:center;background:#07131d}
+#load[hidden],#load button[hidden]{display:none}
+#load b{font-size:22px}
+#bar{width:min(80vw,360px);height:10px;border-radius:5px;background:#0d2536;overflow:hidden}
+#bar i{display:block;width:0;height:100%;background:#14bfe5}
+#load small{color:#b8c7cb;font-size:12px;max-width:340px;overflow-wrap:anywhere}
+button.r12{font:15px sans-serif;color:#e4f3db;background:#07202d;border:1px solid #84e5ff;border-radius:10px;padding:10px 16px}
+.r12mask{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);z-index:10}
+.r12box{width:min(84vw,340px);max-height:80vh;overflow:auto;background:#0b1f2c;color:#f1f8ff;border:1px solid #2d5b73;border-radius:12px;padding:16px;font:15px/1.6 -apple-system,"PingFang SC",sans-serif;text-align:center;touch-action:pan-y}
+.r12box p{margin:8px 0 14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.r12row{display:flex;gap:10px;justify-content:center}
+.r12row.col{flex-direction:column}
+.r12toast{position:fixed;left:50%;bottom:18%;transform:translateX(-50%);max-width:80vw;background:rgba(0,0,0,.78);color:#fff;font:14px sans-serif;padding:8px 14px;border-radius:8px;z-index:11;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="load"><b>恶魔与精灵</b><span id="phase">正在准备…</span><div id="bar"><i></i></div><small id="detail"></small><button class="r12" id="retry" hidden>重新加载</button><small>%VERSION% 网页测试版 · 单人 · 存档只在这个浏览器里</small></div>
+<script src="%MANIFEST%"></script>
+<script src="%HOST%"></script>
+</body>
+</html>

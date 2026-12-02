@@ -1,0 +1,89 @@
+<!doctype html><meta charset="utf-8"><body style="margin:0;background:#000"><iframe id="f" style="border:0;position:fixed;left:0;top:0;width:390px;height:844px"></iframe>
+<script>
+const Q = new URLSearchParams(location.search), send = s => { try { webkit.messageHandlers.log.postMessage(String(s)); } catch (_) { console.log(s); } };
+window.onerror = (m, s, l) => send('DRV ERROR ' + m + ' ' + l);
+window.onunhandledrejection = e => send('DRV REJECT ' + (e.reason && e.reason.stack || e.reason));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, label, ms = 90000) { const end = Date.now() + ms; for (;;) { let v; try { v = fn(); } catch (_) {} if (v) return v; if (Date.now() > end) throw Error('timeout ' + label); await sleep(50); } }
+const F = document.getElementById('f');
+let W;
+async function load(q) {
+  F.src = 'about:blank'; await sleep(200);
+  const t0 = performance.now();
+  F.src = (Q.get('site') || 'r12') + '/index.html' + q;
+  await until(() => F.contentWindow.r12Web && F.contentWindow.r12Web.game, 'game ' + q);
+  W = F.contentWindow;
+  W.addEventListener('error', e => send('PAGE ERROR ' + e.message));
+  W.addEventListener('unhandledrejection', e => send('PAGE REJECT ' + (e.reason && e.reason.stack || e.reason)));
+  await until(() => W.r12Web.game.homeOptionsReadyBN, 'home');
+  return Math.round(performance.now() - t0);
+}
+const G = () => W.r12Web.game, env = () => W.r12Web.env;
+function tap(b) { const c = W.document.getElementById('game'), x = b.x + b.w / 2, y = b.y + b.h / 2; c.dispatchEvent(new W.MouseEvent('mousedown', { clientX: x, clientY: y, button: 0, bubbles: true })); c.dispatchEvent(new W.MouseEvent('mouseup', { clientX: x, clientY: y, button: 0, bubbles: true })); }
+const shot = name => send('RESULT ' + name + ' ' + W.document.getElementById('game').toDataURL('image/jpeg', 0.8));
+const label = async () => { await until(() => env().window.screenTintStateBN && env().window.screenTintStateBN.mode(), 'probe', 30000); await sleep(1500); const r = env().window.dirtyRedrawStateBN; return r.label() + ' | state=' + r.state() + ' reason=' + r.reason() + ' tint=' + JSON.stringify(env().window.screenTintStateBN.probeLog()); };
+async function fps(ms) { let n = 0, on = true; const t = performance.now(); (function f() { n++; if (on) W.requestAnimationFrame(f); })(); await sleep(ms); on = false; return (n / ((performance.now() - t) / 1000)).toFixed(1); }
+(async () => {
+  try {
+    const q = Q.get('q') || '';
+    send('home ready ' + await load(q) + ' ms  ' + W.innerWidth + 'x' + W.innerHeight + ' dpr ' + W.devicePixelRatio);
+    send('label' + await label());
+    await sleep(500); shot('home');
+    if (Q.get('home')) { send('__DONE__'); return; }
+    const g = G();
+    if (Q.get('slots')) { const l = await env().runtime.slots.list(); send('slots at start: ' + JSON.stringify(l.map(x => x && Object.keys(x).length))); }
+    const n = +(Q.get('allies') || 8);
+    for (let i = 0; i < 8; i++) { const b = G().getAllySlotButtons()[i]; if (!!b.selected !== (i < n)) { tap(b); await sleep(120); } }
+    const t1 = performance.now();
+    tap(G().getStartActionButtons().find(b => b.id === 'startGame'));
+    await until(() => !g.roundStarting && !g.roundLoading591 && (g.state === 'prep' || g.state === 'hunt'), 'round', 120000);
+    send('round ready ' + Math.round(performance.now() - t1) + ' ms, state ' + g.state + ', allies ' + g.allies.length);
+    if (Q.get('grads')) {
+      await sleep(+Q.get('grads') * 1000);
+      const c = W.document.getElementById('game').getContext('2d'), P = W.CanvasRenderingContext2D.prototype, seen = {};
+      const restore = [];
+      for (const n of ['createLinearGradient', 'createRadialGradient', 'createConicGradient', 'createPattern']) { const f = P[n]; if (!f) continue; restore.push(() => { P[n] = f; }); P[n] = function () { if (this === c || this.canvas === c.canvas) { const st = (new Error()).stack.split('\n').slice(1, 7).map(x => x.replace(/@.*\/p\//, '@').replace(/@http.*$/, '')).join(' < '); const k = n + ' ' + st; seen[k] = (seen[k] || 0) + 1; } return f.apply(this, arguments); }; }
+      const n0 = env().window.dirtyRedrawStateBN.stats().frames;
+      await sleep(3000); for (const r of restore) r();
+      send('frames ' + (env().window.dirtyRedrawStateBN.stats().frames - n0) + ' state ' + g.state);
+      for (const [k, v] of Object.entries(seen).sort((a, b) => b[1] - a[1]).slice(0, 14)) send(v + ' x ' + k);
+      const o = env().window.dirtyRedrawStateBN; send('stats ' + JSON.stringify(o.stats().reasons));
+      shot('grads'); send('__DONE__'); return;
+    }
+    if (Q.get('mem')) {
+      const mb = () => { let n = 0, k = 0, big = []; for (const r of W.__cv) { const c = r.deref(); if (c) { k++; n += c.width * c.height * 4; big.push([c.width, c.height]); } } big.sort((a, b) => b[0] * b[1] - a[0] * a[1]); return k + ' canvases ' + (n / 1048576).toFixed(0) + ' MB of ' + W.__cv.length + ' ever; largest ' + JSON.stringify(big.slice(0, 6)); };
+      for (let i = 0; i < +Q.get('mem'); i++) { await sleep(15000); send((i + 1) * 15 + 's ' + g.state + ' ' + mb()); }
+      send('__DONE__'); return;
+    }
+    if (Q.get('sample')) {
+      const N = +Q.get('sample'); let last = JSON.parse(JSON.stringify(env().window.dirtyRedrawStateBN.stats()));
+      for (let i = 0; i < N; i++) {
+        await sleep(10000);
+        if (g.endlessOpeningIntro) { g.finishEndlessOpeningIntroBH(); send('  (intro closed)'); }
+        if (g.cardPresentation && g.cardPresentation.modal && g.cardPresentation.modal()) { g.cardPresentation.restore(); send('  (card modal closed)'); }
+        const s = JSON.parse(JSON.stringify(env().window.dirtyRedrawStateBN.stats())), d = {};
+        for (const k of ['frames', 'recorded', 'full', 'partial', 'skipped', 'cooled']) d[k] = (s[k] || 0) - (last[k] || 0); d.dirty = Math.round(((s.dirtyPx || 0) - (last.dirtyPx || 0)) / Math.max(1, d.partial) / (g.canvas.width * g.canvas.height) * 1000) / 10 + '%'; d.ops = Math.round(((s.replayed || 0) - (last.replayed || 0)) / Math.max(1, d.partial));
+        d.reasons = {}; for (const k in s.reasons) { const v = s.reasons[k] - ((last.reasons || {})[k] || 0); if (v) d.reasons[k] = v; }
+        const c = s.census || {}, lc = last.census || {}, cd = Object.entries(c).map(([k, v]) => [k, v - (lc[k] || 0)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 4).map(x => x[1] + 'x ' + x[0]);
+        send((i + 1) * 10 + 's ' + g.state + ' ' + JSON.stringify(d) + (cd.length ? '  ' + cd.join(' | ') : '')); last = s;
+        if (Q.get('shots') && (i % 3) === 0) shot('s' + (i + 1) * 10);
+      }
+      send('__DONE__'); return;
+    }
+    const secs = +(Q.get('secs') || 20), t2 = performance.now(), p0 = g.prepTimeLeft;
+    const fp = await fps(secs * 1000);
+    send('play ' + ((performance.now() - t2) / 1000).toFixed(1) + ' s, fps ' + fp + ', prepTimeLeft ' + p0.toFixed(1) + ' -> ' + g.prepTimeLeft.toFixed(1) + ', state ' + g.state + ', audio ' + JSON.stringify(env().window.gameSound && env().window.gameSound.context && env().window.gameSound.context.state));
+    send('redraw ' + JSON.stringify(env().window.dirtyRedrawStateBN.stats()));
+    shot('play');
+    if (Q.get('hide')) { W.dispatchEvent(new W.Event('pagehide')); await sleep(300); send('hidden=' + env().runtime.hidden + ' menu=' + g.sessionMenuOpen); W.dispatchEvent(new W.Event('pageshow')); await sleep(600); send('shown hidden=' + env().runtime.hidden + ' menu=' + g.sessionMenuOpen); shot('menu'); }
+    if (Q.get('save')) {
+      const meta = { slot: 3, t: Date.now() };
+      await env().runtime.slots.put(3, 'x'.repeat(200000), { name: 'test' }, true);
+      await load(q);
+      const l = await env().runtime.slots.list(), r = await env().runtime.slots.get(3);
+      send('after reload: slot3 meta ' + JSON.stringify(l[2]) + ' text ' + r.text.length);
+    }
+    send('__DONE__');
+  } catch (e) { send('FAIL ' + (e.stack || e)); try { send('PHASE ' + W.document.getElementById('phase').textContent + ' / ' + W.document.getElementById('detail').textContent); } catch (_) {} send('__DONE__'); }
+})();
+</script>

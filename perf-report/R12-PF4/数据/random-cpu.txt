@@ -1,0 +1,50 @@
+## redraw4: per type
+PTYPE 0 scenes with difference 0/12 worst level 0 partial 134/240
+PTYPE 1 scenes with difference 0/12 worst level 0 partial 143/240
+PTYPE 2 scenes with difference 0/12 worst level 0 partial 142/240
+PTYPE 3 scenes with difference 0/12 worst level 0 partial 147/240
+PTYPE 4 scenes with difference 0/12 worst level 0 partial 158/240
+PTYPE 5 scenes with difference 0/12 worst level 0 partial 142/240
+PTYPE 6 scenes with difference 0/12 worst level 0 partial 152/240
+PTYPE 7 scenes with difference 0/12 worst level 0 partial 141/240
+PTYPE 8 scenes with difference 0/12 worst level 0 partial 133/240
+PTYPE 9 scenes with difference 0/12 worst level 0 partial 148/240
+PTYPE 10 scenes with difference 0/12 worst level 0 partial 216/240
+PTYPE 11 scenes with difference 0/12 worst level 0 partial 141/240
+PTYPE 12 scenes with difference 0/12 worst level 0 partial 133/240
+PTYPE 13 scenes with difference 0/12 worst level 0 partial 120/240
+PTYPE 14 scenes with difference 0/12 worst level 0 partial 216/240
+PTYPE 15 scenes with difference 0/12 worst level 0 partial 216/240
+PTYPE 16 scenes with difference 0/12 worst level 0 partial 216/240
+PTYPE 17 scenes with difference 0/12 worst level 0 partial 216/240
+PTYPE 18 scenes with difference 0/12 worst level 0 partial 216/240
+PTYPE 19 scenes with difference 0/12 worst level 0 partial 216/240
+PTYPE 20 scenes with difference 0/12 worst level 0 partial 216/240
+PTYPE 21 scenes with difference 0/12 worst level 0 partial 216/240
+## redraw4: mixed, gradients
+DONE scenes 80 with differences 0 | recorded 3200 partial 3040 full 160 skipped 0
+## redraw4: mixed, clips too
+DONE scenes 40 with differences 0 | recorded 1600 partial 249 full 1351 skipped 0
+## special4
+safe ops: scenes 24 with a difference 0 worst 0 | {"partial":1392,"recorded":1440,"full":48,"skipped":0} {"forced":24,"area":24}
+all ops: scenes 24 with a difference 0 worst 0 | {"partial":0,"recorded":120,"full":120,"skipped":0} {"shadow":1320,"forced":2,"area":2,"unsafe clip":116}
+specials: scenes 24 with a difference 0 worst 0 | {"partial":0,"recorded":86,"full":86,"skipped":0} {"shadow":1213,"call getImageData":54,"call putImageData":27,"main canvas read":27,"composite copy":18,"source changed":15,"forced":2,"area":6,"first":28,"unsafe clip":50}
+specials+resize: scenes 24 with a difference 0 worst 0 | {"partial":0,"recorded":86,"full":86,"skipped":0} {"shadow":1213,"call getImageData":54,"call putImageData":27,"main canvas read":27,"composite copy":18,"source changed":15,"forced":12,"area":12,"first":24,"unsafe clip":38}
+resize: scenes 24 with a difference 0 worst 0 | {"partial":0,"recorded":120,"full":120,"skipped":0} {"shadow":1320,"forced":12,"area":12,"unsafe clip":96}
+## special4 without shadows
+all ops: scenes 24 with a difference 0 worst 0 | {"partial":1392,"recorded":1440,"full":48,"skipped":0} {"forced":24,"area":24}
+specials: scenes 24 with a difference 0 worst 0 | {"partial":636,"recorded":1074,"full":438,"skipped":0} {"forced":24,"area":72,"call getImageData":144,"first":294,"call putImageData":72,"main canvas read":72,"composite copy":48,"unsafe clip":48,"source changed":30}
+specials+resize: scenes 24 with a difference 0 worst 0 | {"partial":450,"recorded":1074,"full":624,"skipped":0} {"forced":144,"area":158,"call getImageData":144,"first":274,"call putImageData":72,"main canvas read":72,"composite copy":48,"unsafe clip":48,"source changed":30}
+## grad.html cover
+cover arrow 0/100(0,0)
+cover linrect 0/100(0,0)
+cover linround 0/100(0,0)
+cover radrect 0/100(0,0)
+cover radarc 0/100(0,0)
+cover radell 0/100(0,0)
+cover linrot 0/100(0,0)
+cover linopaque 0/100(0,0)
+cover linstroke 0/100(0,0)
+cover radstroke 0/100(0,0)
+cover linlighter 0/100(0,0)
+cover pattern 0/100(0,0)

@@ -1,0 +1,8 @@
+guide prep+hunt seed150        hashes 450/450 different 0 [] | state same True | mean ms 7.33 -> 4.75 | on rec 8798 part 8646 skip 0 full 152 {'shadow': 151, 'forced': 1, 'area': 63, 'first': 26}
+guide prep+hunt seed7 menus    hashes 363/363 different 0 [] | state same True | mean ms 6.24 -> 4.18 | on rec 5250 part 5026 skip 0 full 224 {'shadow': 146, 'forced': 8, 'area': 99, 'main canvas read': 2, 'unsafe clip': 51, 'first': 53}
+guide easy seed42              hashes 300/300 different 0 [] | state same True | mean ms 5.84 -> 4.22 | on rec 5797 part 5660 skip 0 full 137 {'shadow': 148, 'forced': 1, 'area': 76, 'first': 26}
+guide normal seed9             hashes 300/300 different 0 [] | state same True | mean ms 5.96 -> 3.89 | on rec 5779 part 5653 skip 0 full 126 {'shadow': 146, 'forced': 1, 'area': 58, 'first': 27}
+guide busycam seed3            hashes 180/180 different 0 [] | state same True | mean ms 6.83 -> 4.84 | on rec 2968 part 2697 skip 0 full 271 {'shadow': 146, 'forced': 1, 'area': 165, 'first': 105}
+guide mid seed5                hashes 240/240 different 0 [] | state same True | mean ms 4.11 -> 2.04 | on rec 4914 part 4873 skip 0 full 41 {'shadow': 152, 'forced': 1}
+guide late seed11              hashes 3/3 different 0 [] | state same True | mean ms 0.12 -> 0.29 | on rec 0 part 0 skip 0 full 0 {'shadow': 145}
+8 allies danger vignette seed2 hashes 270/270 different 0 [] | state same True | mean ms 2.37 -> 1.37 | on rec 5183 part 5073 skip 0 full 106 {'not cleared': 4, 'shadow': 140, 'forced': 1, 'area': 40, 'first': 27}

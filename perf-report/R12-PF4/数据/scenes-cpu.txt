@@ -1,0 +1,8 @@
+CPU late-static   hashes 60 different 0 [] | state same True | mean ms 3.52 -> 2.01 | on rec 1324 part 1285 skip 24 full 11 {'not cleared': 4, 'shadow': 147, 'forced': 1}
+CPU late-busycam  hashes 60 different 0 [] | state same True | mean ms 5.07 -> 5.09 | on rec 436 part 284 skip 0 full 148 {'not cleared': 4, 'shadow': 147, 'forced': 1, 'area': 82, 'first': 64}
+CPU late-menus    hashes 138 different 0 [] | state same True | mean ms 2.93 -> 2.18 | on rec 1833 part 1677 skip 135 full 17 {'not cleared': 4, 'shadow': 147, 'forced': 3, 'main canvas read': 1}
+CPU prep          hashes 120 different 0 [] | state same True | mean ms 5.46 -> 2.41 | on rec 2388 part 2348 skip 0 full 36 {'not cleared': 4, 'shadow': 147, 'forced': 1, 'area': 20, 'first': 1}
+CPU prep-menus    hashes 187 different 0 [] | state same True | mean ms 6.04 -> 3.03 | on rec 2174 part 2109 skip 0 full 61 {'not cleared': 4, 'shadow': 147, 'forced': 4, 'area': 36, 'first': 8, 'main canvas read': 1, 'unsafe clip': 7}
+CPU early-hunt    hashes 90 different 0 [] | state same True | mean ms 5.33 -> 3.43 | on rec 1846 part 1810 skip 0 full 32 {'not cleared': 4, 'shadow': 147, 'forced': 1, 'area': 9, 'first': 7}
+CPU mid           hashes 60 different 0 [] | state same True | mean ms 2.23 -> 1.13 | on rec 1308 part 1291 skip 0 full 13 {'not cleared': 4, 'shadow': 147, 'forced': 1, 'area': 1, 'first': 1}
+CPU wave10        hashes 60 different 0 [] | state same True | mean ms 5.34 -> 4.97 | on rec 1022 part 588 skip 59 full 371 {'not cleared': 4, 'shadow': 147, 'forced': 1, 'area': 348, 'first': 21}

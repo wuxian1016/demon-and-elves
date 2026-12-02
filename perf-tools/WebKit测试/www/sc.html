@@ -1,7 +1,11 @@
 <!doctype html><meta charset="utf-8"><script>
-const send = (s) => { try { webkit.messageHandlers.log.postMessage(String(s)); } catch (e) {} };
-const req = new XMLHttpRequest(); req.open('GET', '/redraw.js', false); req.send(); const module = { exports: {} }; new Function('module', 'exports', 'require', req.responseText)(module, module.exports, () => ({}));
+const send = (s) => webkit.messageHandlers.log.postMessage(String(s));
+const req = new XMLHttpRequest(); req.open('GET', 'redraw.js', false); req.send();
+const module = { exports: {} }; new Function('module', 'exports', 'require', req.responseText)(module, module.exports, () => ({}));
 const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
-for (let i = 0; i < 3; i++) { const t = performance.now(); const r = module.exports.selfCheck(mk); send('SELFCHECK [' + r + '] ' + (performance.now() - t).toFixed(1) + ' ms'); }
+for (const g of [true, false]) { const t = performance.now(); let r; try { r = module.exports.selfCheck(mk, g); } catch (e) { r = 'threw ' + e.message; } send('selfCheck gradients=' + g + ' -> ' + JSON.stringify(r) + ' ' + (performance.now() - t).toFixed(1) + ' ms'); }
+// the check must notice a layer that is not exact with gradients: break the rule on purpose
+const broken = req.responseText.replace("return opts.noGrad ? 'gradient' : 'whole';", "return null;").replace("if (k === 4 && typeof s.fillStyle !== 'string' || k === 5 && typeof s.strokeStyle !== 'string') return 'gradient';", "");
+const m2 = { exports: {} }; new Function('module', 'exports', 'require', broken)(m2, m2.exports, () => ({})); send('rule removed on purpose -> ' + JSON.stringify(m2.exports.selfCheck(mk, true)));
 send('__DONE__');
 </script>

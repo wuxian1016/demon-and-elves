@@ -1,0 +1,1263 @@
+diff --git b/art163/dirty-redraw.js b/art163/dirty-redraw.js
+new file mode 100644
+index 0000000..93df891
+--- /dev/null
++++ b/art163/dirty-redraw.js
+@@ -0,0 +1,552 @@
++'use strict';
++// PERF-D1 (12-02): on CPU-rasterized canvases repaint only what changed. Readable copy with notes: perf-tools/dirty-redraw.readable.js
++const CELL0 = 32, MAX_RECTS = 160, FULL_FRACTION = 0.55, HEAL_FRAMES = 120, PAUSE_MS = 250;
++const SKIP = 0, PART = 1, FULL = 2, DYNAMIC = 3;
++const abs = Math.abs, min = Math.min, max = Math.max, floor = Math.floor, ceil = Math.ceil;
++const NEED = 'save restore translate scale rotate transform setTransform beginPath closePath moveTo lineTo quadraticCurveTo bezierCurveTo arc arcTo rect clip fill stroke fillRect strokeRect clearRect drawImage fillText strokeText measureText setLineDash getLineDash getTransform'.split(' ');
++const NEEDP = 'fillStyle strokeStyle globalAlpha globalCompositeOperation lineWidth font'.split(' ');
++const ALLP = 'fillStyle strokeStyle lineWidth lineCap lineJoin miterLimit lineDashOffset globalAlpha globalCompositeOperation shadowColor shadowBlur shadowOffsetX shadowOffsetY font textAlign textBaseline direction imageSmoothingEnabled imageSmoothingQuality filter letterSpacing wordSpacing fontKerning fontStretch fontVariantCaps textRendering'.split(' ');
++const PATHS = 'moveTo lineTo quadraticCurveTo bezierCurveTo arc rect closePath arcTo ellipse roundRect'.split(' ');
++const SAFE_GCO = { 'source-over': 1, lighter: 1, multiply: 1, screen: 1, overlay: 1, darken: 1, lighten: 1, 'color-dodge': 1, 'color-burn': 1, 'hard-light': 1, 'soft-light': 1, difference: 1, exclusion: 1 };
++function createCore(rc, mk, opts) {
++opts = opts || {};
++const CELL = opts.cell || CELL0;
++const canvas = rc.canvas, P = Object.getPrototypeOf(rc), N = {}, D = {};
++for (const n of Object.getOwnPropertyNames(P)) {
++const d = Object.getOwnPropertyDescriptor(P, n);
++if (d && typeof d.value === 'function') N[n] = d.value;
++else if (d && d.get && d.set) D[n] = d;
++}
++for (const n of NEED) if (typeof N[n] !== 'function') throw Error('no ' + n);
++for (const p of NEEDP) if (!D[p]) throw Error('no ' + p);
++const PROPS = ALLP.filter((p) => D[p]);
++const ver = new WeakMap(), known = new WeakMap(), protos = new Set([P]);
++const bump = (cv) => ver.set(cv, (ver.get(cv) || 0) + 1);
++function srcVersion(img) {
++if (!img || typeof img.getContext !== 'function') return 0;
++let t = known.get(img);
++if (t === undefined) { let c = null; try { c = img.getContext('2d'); } catch (e) { } known.set(img, t = !!c && protos.has(Object.getPrototypeOf(c))); }
++return t ? ver.get(img) || 0 : NaN;
++}
++const sc = mk(1, 1).getContext('2d');
++const IDENT = [1, 0, 0, 1, 0, 0], slice = (x) => Array.prototype.slice.call(x);
++let cur = null, owned = false, stack = [];
++const mut = () => { if (!owned) { cur = Object.assign({}, cur); owned = true; } return cur; };
++function fresh() {
++const m = N.getTransform.call(rc), a = [m.a, m.b, m.c, m.d, m.e, m.f], s = { m: a, ch: { op: 'S', a, up: null, d: 1 }, dash: N.getLineDash.call(rc), clip: null };
++for (const p of PROPS) s[p] = D[p].get.call(rc);
++return s;
++}
++const cache = {};
++function norm(p, v) {
++if (v !== null && typeof v === 'object') return v;
++const m = cache[p] || (cache[p] = new Map());
++let r = m.get(v);
++if (r !== undefined) return r;
++D[p].set.call(sc, cur[p]); D[p].set.call(sc, v); r = D[p].get.call(sc);
++if (r !== cur[p]) { if (m.size > 3000) m.clear(); m.set(v, r); }
++return r;
++}
++let on = false, active = false, broken = false, full = false, needSync = false, shadowOk = false, depth = 0, cool = 0, misses = 0, cools = 0, seen = 0, flushed = false;
++let ops = [], prev = null, path = [], pathBox = null;
++const refs = new Set(), stats = { frames: 0, recorded: 0, full: 0, partial: 0, skipped: 0, reasons: {} };
++const note = (r) => { stats.reasons[r] = (stats.reasons[r] || 0) + 1; };
++const tr = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
++function rectBox(m, x, y, w, h) {
++const a = tr(m, x, y), b = tr(m, x + w, y), c = tr(m, x, y + h), d = tr(m, x + w, y + h);
++return [min(a[0], b[0], c[0], d[0]), min(a[1], b[1], c[1], d[1]), max(a[0], b[0], c[0], d[0]), max(a[1], b[1], c[1], d[1])];
++}
++const scaleOf = (m) => Math.sqrt(max(m[0] * m[0] + m[1] * m[1], m[2] * m[2] + m[3] * m[3], abs(m[0] * m[3] - m[1] * m[2])));
++const strokePad = (s) => { const k = scaleOf(s.m) * s.lineWidth; return (s.lineJoin === 'miter' ? k * 0.5 * max(1, min(s.miterLimit, 10)) : k * 0.5) + 1; };
++const shadowed = (s) => (s.shadowBlur > 0 || s.shadowOffsetX || s.shadowOffsetY) && s.shadowColor !== 'rgba(0, 0, 0, 0)' && s.shadowColor !== 'transparent';
++function finishBox(b, s) {
++let x0 = b[0], y0 = b[1], x1 = b[2], y1 = b[3];
++if (shadowed(s)) { const r = s.shadowBlur * 1.6 + 2; x0 = min(x0, x0 + s.shadowOffsetX - r); y0 = min(y0, y0 + s.shadowOffsetY - r); x1 = max(x1, x1 + s.shadowOffsetX + r); y1 = max(y1, y1 + s.shadowOffsetY + r); }
++return [floor(x0) - 1, floor(y0) - 1, ceil(x1) + 1, ceil(y1) + 1];
++}
++const finite = (a) => { for (let i = 0; i < a.length; i++) if (!Number.isFinite(+a[i])) return false; return true; };
++function push(kind, box, args, cmds) { owned = false; ops.push({ k: kind, s: cur, b: finishBox(box, cur), a: args, x: cmds || null, sv: 0 }); }
++const grow = (x, y) => { const p = tr(cur.m, x, y); pathBox = pathBox ? [min(pathBox[0], p[0]), min(pathBox[1], p[1]), max(pathBox[2], p[0]), max(pathBox[3], p[1])] : [p[0], p[1], p[0], p[1]]; };
++const growBox = (x, y, w, h) => { const r = rectBox(cur.m, x, y, w, h); pathBox = pathBox ? [min(pathBox[0], r[0]), min(pathBox[1], r[1]), max(pathBox[2], r[2]), max(pathBox[3], r[3])] : r; };
++function bad() {
++if (!SAFE_GCO[cur.globalCompositeOperation]) return 'composite ' + cur.globalCompositeOperation;
++if (cur.filter && cur.filter !== 'none') return 'filter';
++if (shadowed(cur)) return 'shadow';
++return null;
++}
++function unsafe(o) {
++const s = o.s, k = o.k;
++if (s.clip) { if (s.clip.up || s.clip.cmds.length !== 1 || s.clip.cmds[0].n !== 5 || !clipInside(s.clip.cmds[0], o.b)) return 'clip'; }
++if ((k === 0 || k === 6) && typeof s.fillStyle !== 'string' || (k === 1 || k === 7) && typeof s.strokeStyle !== 'string') return opts.noGrad ? 'gradient' : 'whole';
++if (k === 4 && typeof s.fillStyle !== 'string' || k === 5 && typeof s.strokeStyle !== 'string') return 'gradient';
++return null;
++}
++function clipInside(cmd, b) {
++const m = cmd.m;
++if (!m || m[1] || m[2]) return false;
++const r = rectBox(m, cmd.a[0], cmd.a[1], cmd.a[2], cmd.a[3]);
++return b[0] > r[0] + 2 && b[1] > r[1] + 2 && b[2] < r[2] - 2 && b[3] < r[3] - 2;
++}
++let tgt = rc, applied = null, rch;
++function step(n) {
++switch (n.op) {
++case 'S': N.setTransform.apply(tgt, n.a); break;
++case 'T': N.translate.call(tgt, n.a[0], n.a[1]); break;
++case 'C': N.scale.call(tgt, n.a[0], n.a[1]); break;
++case 'R': N.rotate.call(tgt, n.a[0]); break;
++case 'X': N.transform.apply(tgt, n.a); break;
++}
++}
++function ensure(c) {
++if (c === rch) return;
++let a = c, add = [];
++while (a && a !== rch && rch !== undefined && (!rch || a.d > rch.d)) { add.push(a); a = a.up; }
++if (rch !== undefined && a === rch) { for (let i = add.length - 1; i >= 0; i--) step(add[i]); rch = c; return; }
++N.setTransform.call(tgt, 1, 0, 0, 1, 0, 0);
++const list = [];
++for (let n = c; n; n = n.up) list.push(n);
++for (let i = list.length - 1; i >= 0; i--) step(list[i]);
++rch = c;
++}
++function setAll(s) {
++ensure(s.ch);
++const a = applied;
++for (let i = 0; i < PROPS.length; i++) { const p = PROPS[i]; if ((a ? a[p] : D[p].get.call(tgt)) !== s[p]) D[p].set.call(tgt, s[p]); }
++if (!a ? !argsEq(N.getLineDash.call(tgt), s.dash) : a.dash !== s.dash && !argsEq(a.dash, s.dash)) N.setLineDash.call(tgt, s.dash);
++applied = s;
++}
++function runPath(cmds) {
++if (cmds.length) ensure(cmds[0].ch);
++N.beginPath.call(tgt);
++for (const c of cmds) { ensure(c.ch); N[PATHS[c.n]].apply(tgt, c.a); }
++}
++function applyClips(s, from) {
++const list = [];
++for (let c = s.clip; c && c !== from; c = c.up) list.push(c);
++for (let i = list.length - 1; i >= 0; i--) { runPath(list[i].cmds); if (list[i].rule) N.clip.call(tgt, list[i].rule); else N.clip.call(tgt); }
++if (list.length) applied = null;
++}
++function exec(o) {
++const s = o.s, clipped = !!s.clip;
++if (clipped) { N.save.call(tgt); applied = null; applyClips(s, null); }
++switch (o.k) {
++case 0: setAll(s); N.fillRect.apply(tgt, o.a); break;
++case 1: setAll(s); N.strokeRect.apply(tgt, o.a); break;
++case 2: setAll(s); N.clearRect.apply(tgt, o.a); break;
++case 3: setAll(s); N.drawImage.apply(tgt, o.a); break;
++case 4: setAll(s); N.fillText.apply(tgt, o.a); break;
++case 5: setAll(s); N.strokeText.apply(tgt, o.a); break;
++default: runPath(o.x); applied = null; setAll(s); if (o.k === 6) N.fill.apply(tgt, o.a); else N.stroke.call(tgt);
++}
++if (clipped) { N.restore.call(tgt); applied = null; rch = undefined; }
++}
++function applyState(s, fromClip) {
++applied = null; rch = undefined; setAll(s); applyClips(s, fromClip); ensure(s.ch);
++}
++function rebuildNative() {
++let prevClip = null;
++for (let k = 0; k < stack.length; k++) { applyState(stack[k], prevClip); prevClip = stack[k].clip; N.save.call(rc); }
++applyState(cur, prevClip);
++depth = stack.length; stack = []; needSync = false; shadowOk = false;
++}
++function paintAll() {
++tgt = rc; applied = null; rch = undefined;
++N.save.call(rc);
++for (const o of ops) exec(o);
++N.restore.call(rc);
++}
++function flush(reason) {
++if (!on) return;
++note(reason); on = false; flushed = true;
++paintAll();
++rebuildNative();
++if (path.length) { const pr = path; runPath(pr); ensure(cur.ch); }
++prev = null; ops = []; refs.clear();
++}
++function sync() { needSync = false; applyState(cur, null); }
++function argsEq(a, b) {
++if (a === b) return true;
++if (a.length !== b.length) return false;
++for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && !(a[i] !== a[i] && b[i] !== b[i])) return false;
++return true;
++}
++function chainEq(a, b) {
++while (a !== b) {
++if (!a || !b || a.d !== b.d || a.op !== b.op) return false;
++for (let i = 0; i < a.a.length; i++) if (a.a[i] !== b.a[i]) return false;
++a = a.up; b = b.up;
++}
++return true;
++}
++function cmdsEq(a, b) {
++if (a === b) return true;
++if (a.length !== b.length) return false;
++for (let i = 0; i < a.length; i++) if (a[i].n !== b[i].n || !argsEq(a[i].a, b[i].a) || !chainEq(a[i].ch, b[i].ch)) return false;
++return true;
++}
++const clipEq = (a, b) => a === b || (!!a && !!b && a.rule === b.rule && cmdsEq(a.cmds, b.cmds) && clipEq(a.up, b.up));
++function stateEq(a, b) {
++if (a === b) return true;
++if (!chainEq(a.ch, b.ch) || !clipEq(a.clip, b.clip) || !argsEq(a.dash, b.dash)) return false;
++for (let i = 0; i < PROPS.length; i++) if (a[PROPS[i]] !== b[PROPS[i]]) return false;
++return true;
++}
++const same = (o, n) => o.k === n.k && o.sv === n.sv && argsEq(o.a, n.a) && stateEq(o.s, n.s) && (o.x ? !!n.x && cmdsEq(o.x, n.x) : !n.x);
++function key(o) {
++let h = o.k, a = o.a;
++if (o.k === 3) h = h * 31 + (a[0] && a[0].width ? (a[0].width * 7 + a[0].height) % 9973 : 0);
++else for (let i = 0; i < a.length && i < 4; i++) { const v = a[i]; if (typeof v === 'number') h = (h * 31 + (v * 8) | 0) | 0; else if (typeof v === 'string') for (let j = 0; j < v.length && j < 12; j++) h = (h * 33 + v.charCodeAt(j)) | 0; }
++return (h ^ (o.b[0] << 3) ^ o.b[1]) | 0;
++}
++function diff(a, b, mark) {
++let s = 0, ea = a.length, eb = b.length;
++while (s < ea && s < eb && same(a[s], b[s])) s++;
++while (ea > s && eb > s && same(a[ea - 1], b[eb - 1])) { ea--; eb--; }
++const na = ea - s, nb = eb - s;
++if (!na && !nb) return;
++const keepA = new Uint8Array(na), keepB = new Uint8Array(nb);
++if (na && nb) {
++const where = new Map(), used = new Uint8Array(nb), pa = [], pb = [];
++for (let j = 0; j < nb; j++) { const k = key(b[s + j]), l = where.get(k); if (l) l.push(j); else where.set(k, [j]); }
++for (let i = 0; i < na; i++) { const l = where.get(key(a[s + i])); if (!l) continue; for (const j of l) if (!used[j] && same(a[s + i], b[s + j])) { used[j] = 1; pa.push(i); pb.push(j); break; } }
++const tail = [], back = new Int32Array(pb.length);
++for (let q = 0; q < pb.length; q++) {
++let lo = 0, hi = tail.length;
++while (lo < hi) { const mid = (lo + hi) >> 1; if (pb[tail[mid]] < pb[q]) lo = mid + 1; else hi = mid; }
++back[q] = lo ? tail[lo - 1] : -1; tail[lo] = q;
++}
++for (let q = tail.length ? tail[tail.length - 1] : -1; q >= 0; q = back[q]) { keepA[pa[q]] = 1; keepB[pb[q]] = 1; }
++}
++for (let i = 0; i < na; i++) if (!keepA[i]) mark(a[s + i].b);
++for (let j = 0; j < nb; j++) if (!keepB[j]) mark(b[s + j].b);
++}
++let grid = null, gw = 0, gh = 0, healIn = 0;
++function selfContained(list, W, H) {
++const o = list[0];
++return !!o && o.k === 2 && !o.s.clip && o.b[0] <= -1 && o.b[1] <= -1 && o.b[2] >= W + 1 && o.b[3] >= H + 1 && chainScaled(o.s);
++}
++const chainScaled = (s) => s.m[1] === 0 && s.m[2] === 0 && s.m[0] > 0 && s.m[3] > 0;
++function finish(list, W, H) { prev = list; prev.W = W; prev.H = H; needSync = true; shadowOk = true; ops = []; path = []; refs.clear(); }
++function endRecorded() {
++const W = canvas.width, H = canvas.height, list = ops, before = prev;
++stats.recorded++;
++if (!selfContained(list, W, H)) { note('not cleared'); paintAll(); rebase(); prev = null; ops = []; refs.clear(); shadowOk = true; return DYNAMIC; }
++if (full || !before || before.W !== W || before.H !== H || --healIn <= 0) {
++stats.full++; if (full || !before) note(full ? 'forced' : 'first'); healIn = HEAL_FRAMES; full = false; paintAll(); rebase(); finish(list, W, H); return FULL;
++}
++if (gw !== ceil(W / CELL) || gh !== ceil(H / CELL) || !grid) { gw = ceil(W / CELL); gh = ceil(H / CELL); grid = new Uint8Array(gw * gh); }
++grid.fill(0);
++let cells = 0;
++const span = (b) => {
++const x0 = max(0, b[0]), y0 = max(0, b[1]), x1 = min(W, b[2]), y1 = min(H, b[3]);
++return x1 > x0 && y1 > y0 ? [(x0 / CELL) | 0, min(gw - 1, ((x1 - 1) / CELL) | 0), (y0 / CELL) | 0, min(gh - 1, ((y1 - 1) / CELL) | 0)] : null;
++};
++const mark = (b) => {
++const q = span(b); if (!q) return;
++for (let r = q[2]; r <= q[3]; r++) for (let c = q[0]; c <= q[1]; c++) if (!grid[r * gw + c]) { grid[r * gw + c] = 1; cells++; }
++};
++const hits = (b) => { const q = span(b); if (!q) return false; for (let r = q[2]; r <= q[3]; r++) for (let c = q[0]; c <= q[1]; c++) if (grid[r * gw + c]) return true; return false; };
++diff(before, list, mark);
++if (!cells) { stats.skipped++; finish(list, W, H); return SKIP; }
++if (!grid[0]) { grid[0] = 1; cells++; }
++if (!grid[gw * gh - 1]) { grid[gw * gh - 1] = 1; cells++; }
++let why = cells > FULL_FRACTION * gw * gh ? 'area' : null;
++if (!why) {
++const wide = [], bad = [];
++for (const o of list) { const u = unsafe(o); if (u === 'whole') wide.push(o); else if (u) bad.push([o, u]); }
++for (let before = -1; before !== cells;) { before = cells; for (const o of wide) if (hits(o.b)) mark(o.b); }
++if (cells > FULL_FRACTION * gw * gh) why = 'area';
++else for (const q of bad) if (hits(q[0].b)) { why = 'unsafe ' + q[1]; break; }
++}
++if (why) { stats.full++; note(why); healIn = HEAL_FRAMES; paintAll(); rebase(); finish(list, W, H); return DYNAMIC; }
++const rects = [], open = new Map();
++for (let r = 0; r < gh; r++) {
++const next = new Map();
++for (let c = 0; c < gw;) {
++if (!grid[r * gw + c]) { c++; continue; }
++let e = c; while (e < gw && grid[r * gw + e]) e++;
++const k = c * 4096 + e, o = open.get(k);
++if (o && o[3] === r) { o[3] = r + 1; next.set(k, o); } else { const q = [c, r, e, r + 1]; rects.push(q); next.set(k, q); }
++c = e;
++}
++open.clear(); for (const [k, v] of next) open.set(k, v);
++}
++if (rects.length > MAX_RECTS) { stats.full++; note('rects'); healIn = HEAL_FRAMES; paintAll(); rebase(); finish(list, W, H); return DYNAMIC; }
++stats.partial++;
++tgt = rc; applied = null; rch = undefined;
++N.save.call(rc);
++N.setTransform.call(rc, 1, 0, 0, 1, 0, 0);
++N.beginPath.call(rc);
++for (const q of rects) N.rect.call(rc, q[0] * CELL, q[1] * CELL, min(W, q[2] * CELL) - q[0] * CELL, min(H, q[3] * CELL) - q[1] * CELL);
++N.clip.call(rc);
++let n = 0;
++for (const o of list) if (hits(o.b)) { exec(o); n++; }
++N.restore.call(rc);
++rebase();
++stats.replayed = (stats.replayed || 0) + n; stats.dirtyPx = (stats.dirtyPx || 0) + cells * CELL * CELL;
++finish(list, W, H);
++return PART;
++}
++function rebase() { stack = []; depth = 0; needSync = true; tgt = rc; rch = undefined; applied = null; }
++const M = {}, live = () => { if (needSync) sync(); shadowOk = false; };
++const stateOp = (n, fn) => { if (N[n]) M[n] = function () { if (on) return fn(slice(arguments)); live(); return N[n].apply(rc, arguments); }; };
++M.restore = function () { if (on) { if (stack.length) { cur = stack.pop(); owned = false; } return; } live(); if (depth > 0) depth--; return N.restore.call(rc); };
++M.save = function () { if (on) { stack.push(cur); owned = false; return; } live(); depth++; return N.save.call(rc); };
++const stepOp = (op, a, m) => { const c = mut(); c.ch = { op, a, up: c.ch, d: c.ch ? c.ch.d + 1 : 1 }; c.m = m; };
++stateOp('translate', (a) => { if (finite([a[0], a[1]])) { const x = +a[0], y = +a[1], m = cur.m; stepOp('T', [x, y], [m[0], m[1], m[2], m[3], m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]); } });
++stateOp('scale', (a) => { if (finite([a[0], a[1]])) { const x = +a[0], y = +a[1], m = cur.m; stepOp('C', [x, y], [m[0] * x, m[1] * x, m[2] * y, m[3] * y, m[4], m[5]]); } });
++stateOp('rotate', (a) => { if (finite([a[0]])) { const r = +a[0], c = Math.cos(r), s = Math.sin(r), m = cur.m; stepOp('R', [r], [m[0] * c + m[2] * s, m[1] * c + m[3] * s, m[2] * c - m[0] * s, m[3] * c - m[1] * s, m[4], m[5]]); } });
++stateOp('transform', (a) => { if (a.length >= 6 && finite(a.slice(0, 6))) { const q = a.slice(0, 6).map(Number), m = cur.m; stepOp('X', q, [m[0] * q[0] + m[2] * q[1], m[1] * q[0] + m[3] * q[1], m[0] * q[2] + m[2] * q[3], m[1] * q[2] + m[3] * q[3], m[0] * q[4] + m[2] * q[5] + m[4], m[1] * q[4] + m[3] * q[5] + m[5]]); } });
++stateOp('setTransform', (a) => {
++let q = null;
++if (a.length >= 6) { if (!finite(a.slice(0, 6))) return; q = a.slice(0, 6).map(Number); }
++else if (a.length === 0) q = IDENT;
++else if (a[0] && typeof a[0] === 'object') { const m = a[0]; q = ['a', 'b', 'c', 'd', 'e', 'f'].map((k) => +m[k]); if (!finite(q)) return; }
++else return;
++const c = mut(); c.ch = { op: 'S', a: q, up: null, d: 1 }; c.m = q;
++});
++if (N.resetTransform) stateOp('resetTransform', () => { const c = mut(); c.ch = { op: 'S', a: IDENT, up: null, d: 1 }; c.m = IDENT; });
++stateOp('setLineDash', (a) => { N.setLineDash.call(sc, a[0]); const d = N.getLineDash.call(sc); if (!argsEq(d, cur.dash)) mut().dash = d; });
++M.getLineDash = function () { return on ? Array.from(cur.dash) : (live(), N.getLineDash.call(rc)); };
++M.getTransform = function () {
++if (!on) { live(); return N.getTransform.call(rc); }
++const keep = tgt; tgt = sc; rch = undefined; try { ensure(cur.ch); return N.getTransform.call(sc); } finally { tgt = keep; rch = undefined; }
++};
++M.measureText = function (s) {
++if (!on) { live(); return N.measureText.call(rc, s); }
++for (const p of TEXTP) if (D[p]) D[p].set.call(sc, cur[p]);
++return N.measureText.call(sc, s);
++};
++const TEXTP = ['font', 'letterSpacing', 'wordSpacing', 'fontKerning', 'fontStretch', 'fontVariantCaps', 'textRendering', 'direction', 'textAlign', 'textBaseline'];
++M.beginPath = function () { if (on) { path = []; pathBox = null; return; } live(); return N.beginPath.call(rc); };
++const cmd = (n, a) => { path.push({ n, ch: cur.ch, m: cur.m, a }); };
++const pathOp = (name, argc, fn) => { if (!N[name]) return; M[name] = function () { if (!on) { live(); return N[name].apply(rc, arguments); } const a = slice(arguments); if (!finite(a.slice(0, argc))) return; fn(a); }; };
++M.closePath = function () { if (on) { cmd(6, []); return; } live(); return N.closePath.call(rc); };
++pathOp('moveTo', 2, (a) => { cmd(0, [+a[0], +a[1]]); grow(+a[0], +a[1]); });
++pathOp('lineTo', 2, (a) => { cmd(1, [+a[0], +a[1]]); grow(+a[0], +a[1]); });
++pathOp('quadraticCurveTo', 4, (a) => { const q = a.slice(0, 4).map(Number); cmd(2, q); grow(q[0], q[1]); grow(q[2], q[3]); });
++pathOp('bezierCurveTo', 6, (a) => { const q = a.slice(0, 6).map(Number); cmd(3, q); for (let i = 0; i < 6; i += 2) grow(q[i], q[i + 1]); });
++pathOp('arc', 5, (a) => { if (!(a[2] >= 0)) return N.arc.apply(rc, a); cmd(4, [+a[0], +a[1], +a[2], +a[3], +a[4], !!a[5]]); growBox(a[0] - a[2], a[1] - a[2], a[2] * 2, a[2] * 2); });
++pathOp('arcTo', 5, (a) => { if (!(a[4] >= 0)) return N.arcTo.apply(rc, a); cmd(7, a.slice(0, 5).map(Number)); grow(+a[0], +a[1]); grow(+a[2], +a[3]); });
++pathOp('rect', 4, (a) => { const q = a.slice(0, 4).map(Number); cmd(5, q); growBox(q[0], q[1], q[2], q[3]); });
++if (N.ellipse) pathOp('ellipse', 7, (a) => { if (!(a[2] >= 0 && a[3] >= 0)) return N.ellipse.apply(rc, a); const q = a.slice(0, 7).map(Number); q.push(!!a[7]); cmd(8, q); const r = max(q[2], q[3]); growBox(q[0] - r, q[1] - r, r * 2, r * 2); });
++if (N.roundRect) pathOp('roundRect', 4, (a) => { flush('roundRect'); return N.roundRect.apply(rc, a); });
++stateOp('clip', (a) => {
++if (a.length && typeof a[0] === 'object') { flush('clip path'); return N.clip.apply(rc, a); }
++const c = mut(); c.clip = { cmds: path.slice(), rule: typeof a[0] === 'string' ? a[0] : null, up: c.clip };
++});
++const draw = (name, kind, build) => {
++M[name] = function () {
++if (!on) { prev = null; live(); return N[name].apply(rc, arguments); }
++const b = bad();
++if (b) { flush(b); return N[name].apply(rc, arguments); }
++return build(slice(arguments));
++};
++};
++draw('fillRect', 0, (a) => { const q = a.slice(0, 4).map(Number); if (finite(q)) push(0, rectBox(cur.m, q[0], q[1], q[2], q[3]), q); });
++draw('strokeRect', 1, (a) => { const q = a.slice(0, 4).map(Number); if (!finite(q)) return; const p = strokePad(cur), r = rectBox(cur.m, q[0], q[1], q[2], q[3]); push(1, [r[0] - p, r[1] - p, r[2] + p, r[3] + p], q); });
++draw('clearRect', 2, (a) => { const q = a.slice(0, 4).map(Number); if (finite(q)) push(2, rectBox(cur.m, q[0], q[1], q[2], q[3]), q); });
++draw('fill', 6, (a) => { if (a.length && typeof a[0] === 'object') { flush('path2d'); return N.fill.apply(rc, a); } if (path.length && pathBox) push(6, pathBox, a, path.slice()); });
++draw('stroke', 7, (a) => { if (a.length && typeof a[0] === 'object') { flush('path2d'); return N.stroke.apply(rc, a); } if (path.length && pathBox) { const p = strokePad(cur); push(7, [pathBox[0] - p, pathBox[1] - p, pathBox[2] + p, pathBox[3] + p], [], path.slice()); } });
++draw('drawImage', 3, (a) => {
++const img = a[0];
++if (img === canvas) { flush('self copy'); return N.drawImage.apply(rc, a); }
++const w = img && (img.naturalWidth || img.width), h = img && (img.naturalHeight || img.height), n = a.slice(1);
++if (!(w > 0 && h > 0) || !finite(n)) return N.drawImage.apply(rc, a);
++const d = n.length === 2 ? [+n[0], +n[1], w, h] : n.length === 4 ? n.map(Number) : [+n[4], +n[5], +n[6], +n[7]];
++push(3, rectBox(cur.m, d[0], d[1], d[2], d[3]), [img, ...n.map(Number)]);
++if (typeof img.getContext === 'function') { ops[ops.length - 1].sv = srcVersion(img); refs.add(img); }
++});
++function textBox(s, x, y, maxW) {
++let w = M.measureText(s).width; if (maxW !== undefined && maxW < w) w = maxW;
++const fm = /([\d.]+)px/.exec(cur.font), em = fm ? +fm[1] : 16, pad = em * 0.6 + 2, al = cur.textAlign, rtl = cur.direction === 'rtl';
++const x0 = al === 'center' ? x - w / 2 : al === 'right' || (al === 'end' && !rtl) || (al === 'start' && rtl) ? x - w : x;
++return rectBox(cur.m, x0 - pad, y - em * 1.7, w + pad * 2, em * 3.4);
++}
++const textOp = (name, kind) => draw(name, kind, (a) => {
++const s = String(a[0]), x = +a[1], y = +a[2], mw = a[3] === undefined ? undefined : +a[3];
++if (!Number.isFinite(x) || !Number.isFinite(y)) return;
++const q = mw === undefined ? [s, x, y] : [s, x, y, mw], b = textBox(s, x, y, mw);
++if (kind === 5) { const p = strokePad(cur); push(5, [b[0] - p, b[1] - p, b[2] + p, b[3] + p], q); } else push(4, b, q);
++});
++textOp('fillText', 4); textOp('strokeText', 5);
++for (const n of ['putImageData', 'getImageData', 'drawFocusIfNeeded', 'scrollPathIntoView', 'isPointInPath', 'isPointInStroke', 'reset', 'drawWidgetAsOnScreen', 'drawWindow', 'fillMixedText']) if (N[n]) M[n] = function () { if (on) flush('call ' + n); else { live(); if (/put|reset|draw|fill/i.test(n)) prev = null; } if (n === 'reset') { depth = 0; shadowOk = false; needSync = false; } return N[n].apply(rc, arguments); };
++function install() {
++for (const p of PROPS) Object.defineProperty(rc, p, {
++configurable: true, enumerable: true,
++get() { return on ? cur[p] : (needSync && sync(), D[p].get.call(rc)); },
++set(v) { if (!on) { live(); D[p].set.call(rc, v); return; } const r = norm(p, v); if (r !== cur[p]) mut()[p] = r; },
++});
++for (const n of Object.keys(M)) if (N[n]) rc[n] = M[n];
++if (rc.fillRect !== M.fillRect) throw Error('not installed');
++active = true;
++}
++function uninstall() {
++if (on) flush('uninstall');
++for (const n of Object.keys(M)) if (Object.prototype.hasOwnProperty.call(rc, n)) delete rc[n];
++for (const p of PROPS) if (Object.prototype.hasOwnProperty.call(rc, p)) delete rc[p];
++active = false;
++}
++const restoreFns = [], tracked = new Set();
++function track(proto) {
++if (tracked.has(proto)) return;
++tracked.add(proto); protos.add(proto);
++for (const n of ['fillRect', 'strokeRect', 'clearRect', 'drawImage', 'fill', 'stroke', 'fillText', 'strokeText', 'putImageData', 'reset']) {
++const f = proto[n]; if (typeof f !== 'function') continue;
++const own = Object.prototype.hasOwnProperty.call(proto, n);
++proto[n] = function () {
++if (this !== rc) {
++const cv = this.canvas;
++if (on && n === 'drawImage' && arguments[0] === canvas) flush('main canvas read');
++if (cv && cv !== canvas) { if (on && refs.has(cv)) flush('source changed'); bump(cv); }
++}
++return f.apply(this, arguments);
++};
++restoreFns.push(() => { if (own) proto[n] = f; else delete proto[n]; });
++}
++}
++let cvSetters = null;
++function trackSize() {
++const E = typeof HTMLCanvasElement !== 'undefined' ? HTMLCanvasElement.prototype : null;
++if (!E) return;
++for (const p of ['width', 'height']) {
++const d = Object.getOwnPropertyDescriptor(E, p);
++if (!d || !d.set || !d.configurable) continue;
++Object.defineProperty(E, p, { configurable: true, enumerable: d.enumerable, get: d.get, set(v) { if (on && (refs.has(this) || this === canvas)) flush('resized'); bump(this); if (this === canvas) { prev = null; full = true; } d.set.call(this, v); if (this === canvas) { shadowOk = false; needSync = false; } } });
++restoreFns.push(() => Object.defineProperty(E, p, d));
++}
++}
++function hookMainSize() {
++for (const p of ['width', 'height']) {
++let o = canvas, d = null;
++while (o && !(d = Object.getOwnPropertyDescriptor(o, p))) o = Object.getPrototypeOf(o);
++if (!d || !d.get || !d.set) continue;
++try {
++const own = Object.prototype.hasOwnProperty.call(canvas, p);
++Object.defineProperty(canvas, p, { configurable: true, enumerable: d.enumerable !== false, get() { return d.get.call(canvas); }, set(v) { if (on) flush('resized'); prev = null; full = true; d.set.call(canvas, v); shadowOk = false; needSync = false; } });
++restoreFns.push(() => { if (own) Object.defineProperty(canvas, p, d); else delete canvas[p]; });
++} catch (e) { }
++}
++}
++function untrack() { for (const f of restoreFns) f(); restoreFns.length = 0; }
++function begin() {
++stats.frames++;
++const t = Date.now(), gap = t - seen; seen = t;
++if (!active || broken || on || depth !== 0) return false;
++if (gap > PAUSE_MS) full = true;
++if (cool > 0) { cool--; stats.cooled = (stats.cooled || 0) + 1; prev = null; return false; }
++if (!shadowOk) { if (needSync) sync(); cur = fresh(); }
++flushed = false; cur.clip = null; owned = false; stack = []; ops = []; path = []; pathBox = null; refs.clear();
++tgt = rc; on = true;
++return true;
++}
++function end() {
++if (!on) { if (flushed) judge(DYNAMIC); return; }
++on = false;
++let kind = FULL;
++try { kind = endRecorded(); }
++catch (e) { note('error ' + (e && e.message)); broken = true; tgt = rc; paintAll(); rebuildNative(); stack = []; prev = null; ops = []; refs.clear(); }
++judge(kind);
++}
++function judge(kind) {
++if (opts.noCool) return;
++if (kind === DYNAMIC) misses++; else if (kind !== FULL) misses = 0;
++if (misses >= 3) { cool = min(16, 2 << min(3, cools)); cools++; misses = 2; } else if (misses === 0) cools = 0;
++}
++return {
++install, uninstall, track, trackSize, hookMainSize, untrack, begin, end, stats,
++isRecording: () => on, setBroken(b) { broken = b; }, invalidate() { prev = null; full = true; },
++setMode(x) { if (x === 'off') { broken = true; } },
++_paintOn(other) { const keep = tgt; tgt = other; applied = null; rch = undefined; N.save.call(other); N.setTransform.call(other, 1, 0, 0, 1, 0, 0); for (const o of prev || []) exec(o); N.restore.call(other); tgt = keep; applied = null; rch = undefined; },
++};
++}
++function selfCheck(mk, grad) {
++const W = 256, H = 256;
++const tile = mk(24, 32), t = tile.getContext('2d');
++t.fillStyle = '#3a6'; t.fillRect(0, 0, 24, 32); t.fillStyle = 'rgba(230,60,20,.7)'; t.fillRect(3, 5, 9, 14); t.fillStyle = '#ff0'; t.fillRect(13, 18, 7, 9);
++const script = (c, f, made) => {
++c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
++c.clearRect(0, 0, W, H); c.fillStyle = '#284554'; c.fillRect(0, 0, W, H);
++c.imageSmoothingEnabled = false; c.drawImage(tile, 8, 8, 24, 32); c.drawImage(tile, 200, 12, 36, 48);
++c.save(); c.translate(120.3, 60.7); c.scale(1.5, 1.25); c.rotate(.2); c.imageSmoothingEnabled = true; c.globalAlpha = .6; c.drawImage(tile, -12, -16, 24, 32); c.restore();
++c.fillStyle = 'rgba(120,180,255,.5)'; c.fillRect(20.5, 130.25, 63.3, 40);
++c.strokeStyle = '#fff8cb'; c.lineWidth = 2.5; c.strokeRect(8.5, 190.5, 60, 36);
++c.beginPath(); c.moveTo(180, 120); c.lineTo(238, 136); c.lineTo(200, 180); c.closePath(); c.fillStyle = 'rgba(20,200,120,.6)'; c.fill();
++c.lineJoin = 'round'; c.lineCap = 'round'; c.beginPath(); c.moveTo(10, 240); c.lineTo(40, 204); c.lineTo(90, 242); c.stroke();
++c.beginPath(); c.arc(130, 120, 22, 0, 5.4); c.stroke(); c.beginPath(); c.arc(180, 60, 16, .3, 4.2); c.fillStyle = '#e8e'; c.fill();
++c.save(); c.setLineDash([5, 3]); c.beginPath(); c.moveTo(100, 180); c.lineTo(170, 226); c.stroke(); c.restore();
++c.font = 'bold 14px sans-serif'; c.textBaseline = 'middle'; c.fillStyle = '#fff'; c.fillText('等级 37', 8, 110); c.lineWidth = 3; c.strokeStyle = '#123'; c.strokeText('37', 140, 200);
++c.globalCompositeOperation = 'lighter'; c.globalAlpha = .4; c.drawImage(tile, 210, 196, 24, 32); c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1;
++if (grad) {
++const g = made.still || (made.still = [c.createLinearGradient(64, 68, 64, 100), c.createRadialGradient(214, 150, 2, 214, 150, 14), c.createLinearGradient(44, 66, 139, 111)]), x = 24 + f * 3;
++let a = made[f];
++if (!a) {
++a = made[f] = c.createLinearGradient(x, 176, x, 149); a.addColorStop(0, 'rgba(96,255,146,1)'); a.addColorStop(.4, 'rgba(96,255,146,.94)'); a.addColorStop(1, 'rgba(96,255,146,.25)');
++if (!f) {
++g[0].addColorStop(0, 'rgba(25,39,39,.97)'); g[0].addColorStop(1, 'rgba(90,24,25,.6)'); g[1].addColorStop(0, 'rgba(255,226,167,.7)'); g[1].addColorStop(1, 'rgba(255,226,167,0)');
++g[2].addColorStop(0, 'rgba(201,40,90,.83)'); g[2].addColorStop(.5, 'rgba(31,163,222,.41)'); g[2].addColorStop(1, 'rgba(120,250,17,.67)');
++}
++}
++c.fillStyle = g[2]; c.fillRect(44.25, 66.5, 95.5, 45.25);
++c.fillStyle = g[0]; c.beginPath(); c.moveTo(70, 68.5); c.lineTo(118, 68.5); c.quadraticCurveTo(124, 68.5, 124, 75); c.lineTo(124, 100); c.lineTo(64, 100); c.lineTo(64, 75); c.quadraticCurveTo(64, 68.5, 70, 68.5); c.closePath(); c.fill();
++c.fillStyle = g[1]; c.fillRect(200, 136, 28, 28);
++c.fillStyle = a; c.beginPath(); c.moveTo(x - 5, 149); c.lineTo(x + 5, 149); c.lineTo(x + 5, 164); c.lineTo(x + 13, 164); c.lineTo(x, 176); c.lineTo(x - 13, 164); c.lineTo(x - 5, 164); c.closePath(); c.fill();
++}
++c.imageSmoothingEnabled = false; c.drawImage(tile, 60 + f * 5, 70, 24, 32);
++c.fillStyle = '#ffe19a'; c.fillText('HP ' + (40 + f), 150, 14); c.beginPath(); c.moveTo(8, 60); c.lineTo(40 + f * 2, 66.5); c.lineWidth = 2; c.strokeStyle = '#f66'; c.stroke();
++};
++const A = mk(W, H).getContext('2d'), B = mk(W, H).getContext('2d'), core = createCore(A, mk, { noGrad: !grad }), ma = {}, mb = {};
++core.track(Object.getPrototypeOf(A)); core.install();
++try {
++for (let f = 0; f < 10; f++) {
++if (!core.begin()) return 'recording did not start';
++script(A, f >> 1, ma); core.end(); script(B, f >> 1, mb);
++const x = A.getImageData(0, 0, W, H).data, y = B.getImageData(0, 0, W, H).data;
++for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return 'pixel differs at frame ' + f;
++}
++return core.stats.partial >= 3 && core.stats.skipped >= 1 ? '' : 'no partial repaint (' + core.stats.partial + '/' + core.stats.skipped + '/' + JSON.stringify(core.stats.reasons) + ')';
++} finally { core.uninstall(); core.untrack(); }
++}
++module.exports = function (env) {
++const W = env.window, doc = env.document;
++const mk = (w, h) => { const c = doc.createElement('canvas'); c.width = w; c.height = h; return c; };
++let core = null, state = 'idle', reason = '', busy = false;
++const off = (why) => { state = 'off'; reason = why; return state; };
++function arm(game) {
++if (state !== 'idle' || !game || !game.ctx) return state;
++if (W.dirtyRedrawOffBN) return off('switch');
++try { const i = typeof wx !== 'undefined' && (wx.getDeviceInfo ? wx.getDeviceInfo() : wx.getSystemInfoSync()); if (i && /android|ohos|harmony/i.test(i.platform)) return off('platform ' + i.platform); } catch (e) { }
++const force = W.dirtyRedrawModeBN;
++const tint = W.screenTintStateBN, mode = tint && tint.mode ? tint.mode() : null;
++if (force !== 'on' && mode !== 'image') return mode === null ? state : off(mode === 'fill' ? 'gpu' : 'no probe');
++try {
++let why = selfCheck(mk, true);
++const noGrad = !!why;
++if (noGrad) { why = selfCheck(mk, false); if (why) return off('self check: ' + why); reason = 'no gradients'; }
++core = createCore(game.ctx, mk, { noGrad });
++core.track(Object.getPrototypeOf(game.ctx)); core.track(Object.getPrototypeOf(mk(1, 1).getContext('2d'))); core.trackSize(); core.hookMainSize();
++core.install();
++const draw = game.draw;
++game.draw = function () {
++if (busy || state !== 'on') return draw.apply(this, arguments);
++busy = true;
++let rec = false;
++try { rec = core.begin(); return draw.apply(this, arguments); }
++finally { busy = false; if (rec) core.end(); }
++};
++state = 'on';
++} catch (e) { try { if (core) core.uninstall(); } catch (_) { } core = null; off('error ' + (e && e.message)); }
++return state;
++}
++return {
++arm, state: () => state, reason: () => reason, stats: () => (core ? core.stats : null), invalidate: () => { if (core) core.invalidate(); },
++label: () => {
++const t = W.screenTintStateBN, m = t && t.mode ? t.mode() : null;
++const why = reason === 'gpu' ? '显卡画布' : /^self/.test(reason) ? '自检不一致' : /^platform/.test(reason) ? '平台' : reason ? '不支持' : '';
++return ' · 画布' + (m === 'image' ? 'CPU' : m === 'fill' ? '显卡' : '检测中') + ' · 省电重画' + (state === 'on' ? '开' : state === 'off' ? '关(' + why + ')' : '…');
++},
++createCore, selfCheck,
++};
++};
++module.exports.createCore = createCore;
++module.exports.selfCheck = selfCheck;
+diff --git a/art163/game.js b/art163/game.js
+index 534c6e9..4a6bca2 100644
+--- a/art163/game.js
++++ b/art163/game.js
+@@ -4,6 +4,7 @@ env.window.ghostModulesBN={passive_hints:require('./ghost/passive-hints'),elf_ad
+ env.window.monsterSpeciesLiteBN=require('./species-fallback-art')(env.Image,(im,name)=>env.runtime.readPreparedPage(im,name));
+ 
+ env.window.terrainEdgePrefetchBN=require('./terrain-edge-prefetch');
++{const t=require('./screen-tint')(env),r=require('./dirty-redraw')(env);env.window.screenTintBN=t.tint;env.window.screenTintStateBN=t;env.window.dirtyRedrawStateBN=r;env.window.tintProbeBN=()=>{const m=t.step();if(m)r.arm(env.window.game);return m;};}
+ env.window.cardEffectHudModuleBN=require('./card-effect-hud');
+ 
+ env.window.soundBankCodecBN=require('./sound-bank-codec');
+diff --git b/art163/screen-tint.js b/art163/screen-tint.js
+new file mode 100644
+index 0000000..99209ca
+--- /dev/null
++++ b/art163/screen-tint.js
+@@ -0,0 +1,163 @@
++'use strict';
++// PERF-T1 (11-25): full-screen translucent overlays. On a CPU-rasterized canvas a full-screen translucent fillRect costs ~5x
++// a blit of a same-size canvas pre-filled with that colour. Blit only if an on-device probe (one step per loading/home frame)
++// finds fills clearly slower AND blit==fill pixel for pixel for each colour below; else the original fillRect. ~5 MB per layer
++// (one per colour, at most two), freed 3 s after use. Readable copy with notes: perf-tools/screen-tint.readable.js
++const COLORS = [
++'rgba(129, 212, 250, 0.15)',
++'rgba(0,0,0,.38)',
++'rgba(4,15,10,.45)',
++'rgba(0,0,0,0.18)',
++'rgba(0,0,0,.48)',
++'rgba(0,0,0,.55)',
++'rgba(0,0,0,.5)',
++'rgba(4,15,10,.5)',
++'rgba(4,15,10,.6)',
++'rgba(0,0,0,.45)',
++];
++const W = 1024,
++H = 512,
++SW = 256,
++SH = 4;
++module.exports = function (env) {
++let mode = null,
++probe = null,
++layers = [],
++timer = null,
++ok = null,
++probeLog = null;
++const now = () => Date.now();
++function decide(m, why) {
++mode = m;
++probeLog = { why, fill: probe ? probe.fill : null, image: probe ? probe.image : null, colors: ok ? ok.size : 0 };
++probe = null;
++return mode;
++}
++function samePixels(p, color) {
++p.cb.clearRect(0, 0, W, H);
++p.cb.fillStyle = color;
++p.cb.fillRect(0, 0, W, H);
++p.ca.putImageData(p.strip, 0, 0);
++p.ca.fillStyle = color;
++p.ca.fillRect(0, 0, W, H);
++const f = p.ca.getImageData(0, 0, SW, SH).data;
++p.ca.putImageData(p.strip, 0, 0);
++p.ca.drawImage(p.b, 0, 0);
++const g = p.ca.getImageData(0, 0, SW, SH).data;
++for (let i = 0; i < f.length; i++) if (f[i] !== g[i]) return false;
++return true;
++}
++function step() {
++if (mode) return mode;
++const forced = env.window.tintBlitModeBN;
++if (forced === 'image' || forced === 'fill') return decide(forced, 'forced');
++try {
++if (!probe) {
++const a = env.document.createElement('canvas'),
++b = env.document.createElement('canvas');
++a.width = b.width = W;
++a.height = b.height = H;
++const ca = a.getContext('2d'),
++cb = b.getContext('2d');
++ca.imageSmoothingEnabled = false;
++cb.fillStyle = ca.fillStyle = 'rgba(0,0,0,.38)';
++cb.fillRect(0, 0, W, H);
++ca.fillRect(0, 0, W, H);
++ca.drawImage(b, 0, 0);
++ca.getImageData(0, 0, 1, 1);
++const strip = ca.createImageData(SW, SH),
++d = strip.data;
++for (let i = 0; i < SW; i++)
++for (let r = 0; r < SH; r++) {
++const k = (r * SW + i) * 4;
++d[k] = r & 1 ? (i * 73) & 255 : i;
++d[k + 1] = r & 1 ? i : 255 - i;
++d[k + 2] = r & 1 ? 255 - i : (i * 37) & 255;
++d[k + 3] = r < 2 ? 255 : r === 2 ? Math.max(i, 1) : 256 - Math.max(i, 1);
++}
++probe = { b, ca, cb, strip, n: 0, c: 0, fill: [], image: [] };
++return null;
++}
++const p = probe;
++if (p.n < 4) {
++const image = p.n % 2 === 1;
++p.ca.getImageData(0, 0, 1, 1);
++const t0 = now();
++for (let i = 0; i < 6; i++) image ? p.ca.drawImage(p.b, 0, 0) : p.ca.fillRect(0, 0, W, H);
++p.ca.getImageData(0, 0, 1, 1);
++(image ? p.image : p.fill).push(now() - t0);
++if (++p.n < 4) return null;
++const fill = p.fill[0] + p.fill[1],
++blit = p.image[0] + p.image[1];
++if (!(fill >= 4 && fill >= 2 * Math.max(blit, 1))) return decide('fill', 'not-slower');
++ok = new Set();
++return null;
++}
++const color = COLORS[p.c++];
++if (!samePixels(p, color)) {
++ok = null;
++return decide('fill', 'pixels-differ ' + color);
++}
++ok.add(color);
++return p.c < COLORS.length ? null : decide('image', 'cpu');
++} catch (_) {
++ok = null;
++return decide('fill', 'error');
++}
++}
++function release() {
++timer = null;
++layers = layers.filter((l) => now() - l.used < 3000);
++if (layers.length) timer = setTimeout(release, 3000);
++}
++function tint(ctx, color, w, h) {
++if (mode !== 'image' || (ok && !ok.has(color)) || typeof ctx.getTransform !== 'function') return false;
++const m = ctx.getTransform();
++if (
++m.b ||
++m.c ||
++!(m.a > 0) ||
++!(m.d > 0) ||
++ctx.globalAlpha !== 1 ||
++ctx.globalCompositeOperation !== 'source-over' ||
++ctx.shadowBlur > 0 ||
++ctx.shadowOffsetX ||
++ctx.shadowOffsetY ||
++(ctx.filter && ctx.filter !== 'none')
++)
++return false;
++const x = m.e,
++y = m.f,
++dw = m.a * w,
++dh = m.d * h;
++if (![x, y, dw, dh].every(Number.isInteger) || dw <= 0 || dh <= 0) return false;
++let layer = layers.find((l) => l.color === color && l.w === dw && l.h === dh);
++if (!layer) {
++// at most two layers; a third colour reuses the least recently used one
++layer = layers.length < 2 ? { art: env.document.createElement('canvas'), used: 0 } : layers[0].used <= layers[1].used ? layers[0] : layers[1];
++if (layers.indexOf(layer) < 0) layers.push(layer);
++const art = layer.art;
++art.width = dw;
++art.height = dh;
++const c = art.getContext('2d');
++c.setTransform(1, 0, 0, 1, 0, 0);
++c.clearRect(0, 0, dw, dh);
++c.globalAlpha = 1;
++c.globalCompositeOperation = 'source-over';
++c.fillStyle = color;
++c.fillRect(0, 0, dw, dh);
++layer.color = color;
++layer.w = dw;
++layer.h = dh;
++}
++layer.used = now();
++if (!timer) timer = setTimeout(release, 3000);
++ctx.save();
++ctx.setTransform(1, 0, 0, 1, 0, 0);
++ctx.imageSmoothingEnabled = false;
++ctx.drawImage(layer.art, x, y);
++ctx.restore();
++return true;
++}
++return { tint, step, mode: () => mode, probeLog: () => probeLog, layerBytes: () => layers.reduce((n, l) => n + l.w * l.h * 4, 0) };
++};
+diff --git a/art163/terrain-edge-prefetch.js b/art163/terrain-edge-prefetch.js
+index ff88af0..b6528b0 100644
+--- a/art163/terrain-edge-prefetch.js
++++ b/art163/terrain-edge-prefetch.js
+@@ -1,69 +1,261 @@
+ 'use strict';
+-// PERF-L3 (2026-11-23): ring prefetch for terrain tiles.
+-// Keeps the 1-tile ring around the visible terrain painted ahead of time (nearest first, biased toward
+-// the camera's movement), so walking/panning never has to paint several tiles in one frame.
+-//  - A prefetched tile is painted in 4 (2 when moving fast) clipped bands over as many frames; every pixel receives
+-//    exactly the same drawing operations as a one-shot paint, so the tile is identical.
+-//  - It also keeps running after a memory warning (the old version stopped for 5 minutes, which made
+-//    every new tile row a synchronous paint); tiles stay inside the tile budget (16 MB, was 12 MB).
+-//  - It does nothing on frames where terrain already did work (same 2 ms gate as before).
+-const BANDS_SLOW=4,BANDS_FAST=2;// quarter tiles per frame normally, half tiles when the camera moves fast
+-function stepBand(cache,job,paint){
+- const n=Math.ceil(cache.size*cache.scale)+4,bleed=2/cache.scale;
+- if(!job.art){job.art=cache.beginTileSurface200({key:job.key,x:job.x,y:job.y},job.reuse||null);job.reuse=null;job.band=0;}
+- const B=job.bands||BANDS_SLOW,c=job.art.getContext('2d'),b0=Math.floor(job.band*n/B),b1=Math.floor((job.band+1)*n/B);
+- c.save();
+- c.setTransform(1,0,0,1,0,0);c.beginPath();c.rect(0,b0,n,b1-b0);c.clip();
+- c.imageSmoothingEnabled=false;
+- c.setTransform(cache.scale,0,0,cache.scale,-(job.x-bleed)*cache.scale,-(job.y-bleed)*cache.scale);
+- paint(c,job.x-bleed,job.y-bleed,job.art.width/cache.scale,job.art.height/cache.scale,job.key);
+- c.restore();
+- job.band++;
+- return job.band>=(job.bands||BANDS_SLOW);
+-}
+-function commit(cache,job){
+- const n=Math.ceil(cache.size*cache.scale)+4,old=cache.tiles.get(job.key);
+- if(old)cache.bytes-=old.bytes;
+- const t={key:job.key,x:job.x,y:job.y,art:job.art,bytes:n*n*4,dirty:false};
+- cache.tiles.delete(job.key);cache.tiles.set(job.key,t);cache.bytes+=t.bytes;
+- return t;
+-}
+-module.exports=function(x,y,w,h,paint,started,wxRuntime,performance){
+- const st=this.prefStatsBN||(this.prefStatsBN={calls:0,noPrev:0,gate:0,jump:0,noBest:0,budget:0,started:0,bands:0,commits:0,dropped:0});st.calls++;
+- const prev=this.edgeView200;this.edgeView200={x,y,w,h};
+- const rect=this.visibleCells614,n=this.size;
+- if(!rect||!prev||Math.abs(prev.w-w)>.01||Math.abs(prev.h-h)>.01){st.noPrev++;this.edgeJobBN=null;return;}
+- if(performance.now()-started>=2){st.gate++;return;}
+- const dx=x-prev.x,dy=y-prev.y;
+- if(Math.abs(dx)>n||Math.abs(dy)>n){st.jump++;this.edgeJobBN=null;return;}// a camera jump: the ring is elsewhere now
+- const inRing=(gx,gy)=>gx>=rect.x0-1&&gx<=rect.x1+1&&gy>=rect.y0-1&&gy<=rect.y1+1&&!(gx>=rect.x0&&gx<=rect.x1&&gy>=rect.y0&&gy<=rect.y1);
+- let job=this.edgeJobBN;
+- if(job){
+-  const have=this.tiles.get(job.key);
+-  if(have&&!have.dirty||!inRing(job.gx,job.gy)){st.dropped++;job=this.edgeJobBN=null;}
+- }
+- if(!job){
+-  // pick the ring cell that will be needed first
+-  const mv=Math.hypot(dx,dy),ux=mv>.01?dx/mv:0,uy=mv>.01?dy/mv:0,cx=x+w/2,cy=y+h/2;
+-  let best=null,score=Infinity;
+-  for(let gy=rect.y0-1;gy<=rect.y1+1;gy++)for(let gx=rect.x0-1;gx<=rect.x1+1;gx++){
+-   if(!inRing(gx,gy))continue;
+-   const t=this.tiles.get(gx+','+gy);if(t&&!t.dirty)continue;
+-   const tx=gx*n+n/2-cx,ty=gy*n+n/2-cy,s=Math.hypot(tx,ty)-(tx*ux+ty*uy)*.9;
+-   if(s<score){score=s;best={gx,gy};}
+-  }
+-  if(!best){st.noBest++;return;}
+-  const z=this.scale,bytes=(Math.ceil(n*z)+4)**2*4,want=this.wanted566;
+-  if(this.bytes+bytes>this.budget){
+-   // only reuse budget from tiles that are neither visible nor in the ring
+-   let available=false;
+-   for(const [k,t] of this.tiles){if(!t.art||want.has(k))continue;const c=k.split(',');if(!inRing(+c[0],+c[1])){available=true;break;}}
+-   if(!available){st.budget++;return;}
+-  }
+-  // reuse the canvas of a tile that has fallen behind the camera, so memory stays flat at the budget
+-  let reuse=null;const size=Math.ceil(n*z)+4;
+-  if(this.bytes+bytes>this.budget)for(const [k,t] of this.tiles){if(!t.art||want.has(k)||t.art.width!==size||t.art.height!==size)continue;const c=k.split(',');if(inRing(+c[0],+c[1]))continue;this.tiles.delete(k);this.bytes-=t.bytes;reuse=t.art;break;}
+-  job=this.edgeJobBN={key:best.gx+','+best.gy,gx:best.gx,gy:best.gy,x:best.gx*n,y:best.gy*n,art:null,band:0,reuse,bands:Math.hypot(dx,dy)>3?BANDS_FAST:BANDS_SLOW};
+- }
+- st.bands++;if(job.band===0&&!job.art)st.started++;if(stepBand(this,job,paint)){st.commits++;this.edgeJobBN=null;commit(this,job);}
++// PERF-L3 (11-23) ring prefetch + PERF-L4 (11-25) look-ahead for fast camera moves: tiles the moving view will reach
++// within ~0.5 s are painted first (<=2 per frame, only while terrain work < 4 ms). Same paint ops, identical pixels.
++const BANDS_SLOW = 4,
++BANDS_FAST = 2;
++const FAST_SPEED = 6, // world units per frame; walking the elf stays below this
++LOOK_FRAMES = 30, // about half a second ahead
++FAST_TILES = 2, // at most two look-ahead tiles per frame
++FAST_GATE_MS = 4;
++function stepBand(cache, job, paint) {
++const n = Math.ceil(cache.size * cache.scale) + 4,
++bleed = 2 / cache.scale;
++if (!job.art) {
++job.art = cache.beginTileSurface200({ key: job.key, x: job.x, y: job.y }, job.reuse || null);
++job.reuse = null;
++job.band = 0;
++}
++const B = job.bands || BANDS_SLOW,
++c = job.art.getContext('2d'),
++b0 = Math.floor((job.band * n) / B),
++b1 = Math.floor(((job.band + 1) * n) / B);
++c.save();
++c.setTransform(1, 0, 0, 1, 0, 0);
++c.beginPath();
++c.rect(0, b0, n, b1 - b0);
++c.clip();
++c.imageSmoothingEnabled = false;
++c.setTransform(cache.scale, 0, 0, cache.scale, -(job.x - bleed) * cache.scale, -(job.y - bleed) * cache.scale);
++paint(c, job.x - bleed, job.y - bleed, job.art.width / cache.scale, job.art.height / cache.scale, job.key);
++c.restore();
++job.band++;
++return job.band >= (job.bands || BANDS_SLOW);
++}
++function commit(cache, job) {
++const n = Math.ceil(cache.size * cache.scale) + 4,
++old = cache.tiles.get(job.key);
++if (old) cache.bytes -= old.bytes;
++const t = { key: job.key, x: job.x, y: job.y, art: job.art, bytes: n * n * 4, dirty: false };
++cache.tiles.delete(job.key);
++cache.tiles.set(job.key, t);
++cache.bytes += t.bytes;
++return t;
++}
++function axisWindow(pos, size, vel, c0, c1) {
++if (Math.abs(vel) < 1e-6) return pos < c1 && pos + size > c0 ? [0, Infinity] : null;
++let t0 = (c0 - size - pos) / vel,
++t1 = (c1 - pos) / vel;
++if (vel < 0) {
++const s = t0;
++t0 = t1;
++t1 = s;
++}
++t0 = Math.max(0, t0);
++return t1 > t0 ? [t0, t1] : null;
++}
++function reusable(cache, keep, size, take) {
++const want = cache.wanted566;
++for (const [k, t] of cache.tiles) {
++if (!t.art || want.has(k) || t.art.width !== size || t.art.height !== size) continue;
++const c = k.split(',');
++if (keep(+c[0], +c[1])) continue;
++if (!take) return true;
++cache.tiles.delete(k);
++cache.bytes -= t.bytes;
++return t.art;
++}
++return take ? null : false;
++}
++function lookAhead(cache, st, x, y, w, h, v, paint, started, performance) {
++const n = cache.size,
++rect = cache.visibleCells614,
++z = cache.scale,
++size = Math.ceil(n * z) + 4,
++bytes = size * size * 4,
++reach = LOOK_FRAMES,
++lx0 = Math.floor(Math.min(x, x + v.x * reach) / n),
++lx1 = Math.floor((Math.max(x, x + v.x * reach) + w - 0.001) / n),
++ly0 = Math.floor(Math.min(y, y + v.y * reach) / n),
++ly1 = Math.floor((Math.max(y, y + v.y * reach) + h - 0.001) / n);
++const inRing = (gx, gy) => gx >= rect.x0 - 1 && gx <= rect.x1 + 1 && gy >= rect.y0 - 1 && gy <= rect.y1 + 1;
++const entry = (gx, gy) => {
++const X = axisWindow(x, w, v.x, gx * n, gx * n + n),
++Y = axisWindow(y, h, v.y, gy * n, gy * n + n);
++if (!X || !Y) return Infinity;
++const t0 = Math.max(X[0], Y[0]);
++return t0 < Math.min(X[1], Y[1]) ? t0 : Infinity;
++};
++const keep = (gx, gy) => inRing(gx, gy) || (gx >= lx0 && gx <= lx1 && gy >= ly0 && gy <= ly1 && entry(gx, gy) <= reach);
++let done = 0;
++while (done < FAST_TILES && performance.now() - started < FAST_GATE_MS) {
++let job = cache.edgeJobBN;
++if (job) {
++const have = cache.tiles.get(job.key);
++if ((have && !have.dirty) || !keep(job.gx, job.gy)) {
++st.dropped++;
++job = cache.edgeJobBN = null;
++}
++}
++if (!job) {
++let best = null,
++score = Infinity;
++for (let gy = Math.min(ly0, rect.y0 - 1); gy <= Math.max(ly1, rect.y1 + 1); gy++)
++for (let gx = Math.min(lx0, rect.x0 - 1); gx <= Math.max(lx1, rect.x1 + 1); gx++) {
++const t = cache.tiles.get(gx + ',' + gy);
++if (t && !t.dirty) continue;
++const e = entry(gx, gy);
++if (e > reach) continue;
++if (e < score) {
++score = e;
++best = { gx, gy };
++}
++}
++if (!best) {
++st.noBest++;
++return;
++}
++if (cache.bytes + bytes > cache.budget && !reusable(cache, keep, size, false)) {
++st.budget++;
++return;
++}
++const reuse = cache.bytes + bytes > cache.budget ? reusable(cache, keep, size, true) : null;
++job = cache.edgeJobBN = {
++key: best.gx + ',' + best.gy,
++gx: best.gx,
++gy: best.gy,
++x: best.gx * n,
++y: best.gy * n,
++art: null,
++band: 0,
++reuse,
++bands: 1,
++};
++st.lookStarted = (st.lookStarted || 0) + 1;
++}
++st.bands++;
++if (job.band === 0 && !job.art) st.started++;
++if (stepBand(cache, job, paint)) {
++st.commits++;
++st.lookCommits = (st.lookCommits || 0) + 1;
++cache.edgeJobBN = null;
++commit(cache, job);
++done++;
++}
++}
++}
++module.exports = function (x, y, w, h, paint, started, wxRuntime, performance) {
++const st =
++this.prefStatsBN ||
++(this.prefStatsBN = {
++calls: 0,
++noPrev: 0,
++gate: 0,
++jump: 0,
++noBest: 0,
++budget: 0,
++started: 0,
++bands: 0,
++commits: 0,
++dropped: 0,
++});
++st.calls++;
++const prev = this.edgeView200;
++this.edgeView200 = { x, y, w, h };
++const rect = this.visibleCells614,
++n = this.size;
++if (!rect || !prev || Math.abs(prev.w - w) > 0.01 || Math.abs(prev.h - h) > 0.01) {
++st.noPrev++;
++this.edgeJobBN = null;
++this.edgeVelBN = null;
++return;
++}
++const dx = x - prev.x,
++dy = y - prev.y;
++if (Math.abs(dx) > n || Math.abs(dy) > n) {
++st.jump++;
++this.edgeJobBN = null;
++this.edgeVelBN = null;
++return;
++}
++const vel = this.edgeVelBN || (this.edgeVelBN = { x: dx, y: dy });
++vel.x = vel.x * 0.6 + dx * 0.4;
++vel.y = vel.y * 0.6 + dy * 0.4;
++if (Math.hypot(vel.x, vel.y) > FAST_SPEED) {
++if (performance.now() - started >= FAST_GATE_MS) {
++st.gate++;
++return;
++}
++lookAhead(this, st, x, y, w, h, vel, paint, started, performance);
++return;
++}
++if (performance.now() - started >= 2) {
++st.gate++;
++return;
++}
++const inRing = (gx, gy) =>
++gx >= rect.x0 - 1 &&
++gx <= rect.x1 + 1 &&
++gy >= rect.y0 - 1 &&
++gy <= rect.y1 + 1 &&
++!(gx >= rect.x0 && gx <= rect.x1 && gy >= rect.y0 && gy <= rect.y1);
++let job = this.edgeJobBN;
++if (job) {
++const have = this.tiles.get(job.key);
++if ((have && !have.dirty) || !inRing(job.gx, job.gy)) {
++st.dropped++;
++job = this.edgeJobBN = null;
++}
++}
++if (!job) {
++const mv = Math.hypot(dx, dy),
++ux = mv > 0.01 ? dx / mv : 0,
++uy = mv > 0.01 ? dy / mv : 0,
++cx = x + w / 2,
++cy = y + h / 2;
++let best = null,
++score = Infinity;
++for (let gy = rect.y0 - 1; gy <= rect.y1 + 1; gy++)
++for (let gx = rect.x0 - 1; gx <= rect.x1 + 1; gx++) {
++if (!inRing(gx, gy)) continue;
++const t = this.tiles.get(gx + ',' + gy);
++if (t && !t.dirty) continue;
++const tx = gx * n + n / 2 - cx,
++ty = gy * n + n / 2 - cy,
++s = Math.hypot(tx, ty) - (tx * ux + ty * uy) * 0.9;
++if (s < score) {
++score = s;
++best = { gx, gy };
++}
++}
++if (!best) {
++st.noBest++;
++return;
++}
++const z = this.scale,
++size = Math.ceil(n * z) + 4,
++bytes = size * size * 4;
++if (this.bytes + bytes > this.budget && !reusable(this, inRing, size, false)) {
++st.budget++;
++return;
++}
++const reuse = this.bytes + bytes > this.budget ? reusable(this, inRing, size, true) : null;
++job = this.edgeJobBN = {
++key: best.gx + ',' + best.gy,
++gx: best.gx,
++gy: best.gy,
++x: best.gx * n,
++y: best.gy * n,
++art: null,
++band: 0,
++reuse,
++bands: Math.hypot(dx, dy) > 3 ? BANDS_FAST : BANDS_SLOW,
++};
++}
++st.bands++;
++if (job.band === 0 && !job.art) st.started++;
++if (stepBand(this, job, paint)) {
++st.commits++;
++this.edgeJobBN = null;
++commit(this, job);
++}
+ };
+diff --git a/asset-config.js b/asset-config.js
+index 891edf0..3ad4d44 100644
+--- a/asset-config.js
++++ b/asset-config.js
+@@ -1 +1 @@
+-const manifest={};for(const [name,bytes,hash,local]of [["buildings-late-v3.webp",1182912,"69ce4dfc295aaf62e145"],["buildings-tiers-v3.webp",1913156,"3f29fed897875ea5d2cc"],["buildings-upgraded-v2.webp",2177274,"3167286b55e3ba4fb693"],["characters-v2.webp",1433336,"d378df3776d3a61b8331"],["citadel-dragon-tiers-v124.webp",1467578,"d38e1eca5aa61b1203d8"],["combat-units-v3.webp",1231128,"b10e7f9d36fdf9f39cc0"],["demon-evolved-v38.webp",2078496,"f5ad9bfe97d95037447a"],["demon-frames-v10.webp",1636930,"fd24f6f33db629f02fca"],["demon-walk-v15.webp",1310992,"aa576a4af1496cd26d0a"],["dragon-backAttack-p0-v118.webp",1390946,"43aaf59479a3c693b517"],["dragon-backAttack-p1-v118.webp",1442876,"28d760fa457775ca9813"],["dragon-backAttack-p2-v118.webp",1582238,"e74acc95fcc2ca18f1b9"],["dragon-backAttack-p3-v118.webp",1395426,"ed634b95c06cd6686555"],["dragon-backWalk-p0-v118.webp",1392932,"cf601cbe549712ecf09f"],["dragon-backWalk-p1-v118.webp",1466080,"d96811cdf2be318ce64e"],["dragon-backWalk-p2-v118.webp",1384874,"0842a77ed6f15cce50bf"],["dragon-backWalk-p3-v118.webp",1496282,"4d6cd2a569cfd487249c"],["dragon-defense-towers-v95.png",2236124,"51210abdd2532262f5cf"],["dragon-defense-walls-v95.png",1763896,"4e8909e6e348b2605da9"],["dragon-frontAttack-p0-v118.webp",1473302,"0272a21cfaffe6eaecfa"],["dragon-frontAttack-p1-v118.webp",1514726,"4002a4a0f024f044bf64"],["dragon-frontAttack-p2-v118.webp",1585872,"d26be6901ea69ff99b8b"],["dragon-frontAttack-p3-v118.webp",1675550,"f4c45fc73882c1178b50"],["dragon-frontWalk-p0-v118.webp",1462812,"a266f24135fa746fcb52"],["dragon-frontWalk-p1-v118.webp",1362130,"aa7ff3f823815c7d991b"],["dragon-frontWalk-p2-v118.webp",1436570,"eba3f3d9c43086cdea3e"],["dragon-frontWalk-p3-v118.webp",1523006,"4587b5dd33e8be60d966"],["dragon-relic-blade-v129.png",54338,"d00761ef94f0b750d92e"],["dragon-relic-shield-v129.png",171915,"6162afad44be83dedea7"],["dragon-sideAttack-p0-v118.webp",1283536,"99e38034d62572bd8fd9"],["dragon-sideAttack-p1-v118.webp",1318150,"715b9ef1ca9a1c54fe23"],["dragon-sideAttack-p2-v118.webp",1438034,"7523e89b7c7007f905bb"],["dragon-sideAttack-p3-v118.webp",1415258,"b322f8656fc9d0620cc4"],["dragon-sideWalk-p0-v118.webp",1323146,"f1182a3130285fe31d18"],["dragon-sideWalk-p1-v118.webp",1364292,"227db428ec84b3446351"],["dragon-sideWalk-p2-v118.webp",1281892,"b759f25af6274cd33bea"],["dragon-sideWalk-p3-v118.webp",1400748,"3ea9e6d5452d296f7ed3"],["evolved-back-v76.png",2331512,"568060d1fc6efb34c793"],["evolved-front-v76.png",2322797,"0623ec68b19f7b51e825"],["evolved-side-attack-v76.png",1876398,"931f9e1936dde61c9e98"],["evolved-side-walk-v76.png",1868168,"63f47d355e1d637fd6a2"],["flame-dragon-v92.png",2202060,"c103876fcbf44c1ef80f"],["hound-motion-v55.webp",1464684,"41d46beeb2684466d56a"],["houses-front-v45.webp",1807946,"98f9a0b9454c2f1f9c9c"],["nature-props-v2.webp",1361320,"fca3cccc666e3e32fe77"],["reference-materials-v5.jpg",393922,"b99109ba5c6d509da312"],["robot-arms-clean-v166.png",912085,"9a0adb4cfd56893b7e8b",true],["robot-held-upper-v136.webp",1762160,"1fa58d116d8ed084ac7c"],["robot-integrated-v135.webp",1200916,"16ab8796614bde19b9a0"],["robot-lower-kit-v136.webp",978812,"0cb9ad756b35c98ec413"],["robot-torso-clean-v166.png",896206,"5581f4950befbfc34cac",true],["terrain-grass-v161.webp",9026,"3418b5a19ee14297fa8c",true],["terrain-materials-v10.webp",1641702,"7be2ed5d1b636ca98681"],["terrain-road-0-v161.webp",125980,"71ddeb3e35c0a1d0953d",true],["terrain-road-1-v161.webp",123364,"882c60358d510e30a80e",true],["terrain-road-2-v161.webp",118238,"ec16f0baa332e22f004f",true],["terrain-road-3-v161.webp",123748,"083f6f96234940e44d07",true],["terrain-road-4-v161.webp",127298,"24e318d5a1dec9d34ef7",true],["terrain-road-5-v161.webp",124596,"16e4d48699c997b4e34c",true],["terrain-road-6-v161.webp",130338,"dd4b610334e432020d83",true],["terrain-road-7-v161.webp",125624,"b79739e0843358bef681",true],["terrain-road-8-v161.webp",126234,"75d89df1cad6c59c5865",true],["tower-front-v35.webp",1753300,"e92dd37a55ee190c40d0"],["tower-tiers-v40.webp",1981748,"b7c36325e752bfd2118e"],["tower-upgrades-v10.webp",1655004,"74381f9d58d38589023d"],["woodland-atlas-v1.webp",1755954,"7c8381c981a5da7a725a"]]){manifest[name]={bytes,hash};if(local)manifest[name].local=local;}module.exports={manifest,config:{"diagnosticFreezeTrace":true,"version":"wechat627","diagnosticBuild":"BN19R10-C3-REBUILT-P0-COW8D-PF1-CLAUDE-R12-GUIDES-SOLO","diagnosticRelay":{"enabled":false,"approvedOrigin":""},"preparedArt":true,"assetBase":"https://demon-and-elves-whxh-d9gqr3083ac71b751.webapps.tcloudbase.com/assets/"}};
++const manifest={};for(const [name,bytes,hash,local]of [["buildings-late-v3.webp",1182912,"69ce4dfc295aaf62e145"],["buildings-tiers-v3.webp",1913156,"3f29fed897875ea5d2cc"],["buildings-upgraded-v2.webp",2177274,"3167286b55e3ba4fb693"],["characters-v2.webp",1433336,"d378df3776d3a61b8331"],["citadel-dragon-tiers-v124.webp",1467578,"d38e1eca5aa61b1203d8"],["combat-units-v3.webp",1231128,"b10e7f9d36fdf9f39cc0"],["demon-evolved-v38.webp",2078496,"f5ad9bfe97d95037447a"],["demon-frames-v10.webp",1636930,"fd24f6f33db629f02fca"],["demon-walk-v15.webp",1310992,"aa576a4af1496cd26d0a"],["dragon-backAttack-p0-v118.webp",1390946,"43aaf59479a3c693b517"],["dragon-backAttack-p1-v118.webp",1442876,"28d760fa457775ca9813"],["dragon-backAttack-p2-v118.webp",1582238,"e74acc95fcc2ca18f1b9"],["dragon-backAttack-p3-v118.webp",1395426,"ed634b95c06cd6686555"],["dragon-backWalk-p0-v118.webp",1392932,"cf601cbe549712ecf09f"],["dragon-backWalk-p1-v118.webp",1466080,"d96811cdf2be318ce64e"],["dragon-backWalk-p2-v118.webp",1384874,"0842a77ed6f15cce50bf"],["dragon-backWalk-p3-v118.webp",1496282,"4d6cd2a569cfd487249c"],["dragon-defense-towers-v95.png",2236124,"51210abdd2532262f5cf"],["dragon-defense-walls-v95.png",1763896,"4e8909e6e348b2605da9"],["dragon-frontAttack-p0-v118.webp",1473302,"0272a21cfaffe6eaecfa"],["dragon-frontAttack-p1-v118.webp",1514726,"4002a4a0f024f044bf64"],["dragon-frontAttack-p2-v118.webp",1585872,"d26be6901ea69ff99b8b"],["dragon-frontAttack-p3-v118.webp",1675550,"f4c45fc73882c1178b50"],["dragon-frontWalk-p0-v118.webp",1462812,"a266f24135fa746fcb52"],["dragon-frontWalk-p1-v118.webp",1362130,"aa7ff3f823815c7d991b"],["dragon-frontWalk-p2-v118.webp",1436570,"eba3f3d9c43086cdea3e"],["dragon-frontWalk-p3-v118.webp",1523006,"4587b5dd33e8be60d966"],["dragon-relic-blade-v129.png",54338,"d00761ef94f0b750d92e"],["dragon-relic-shield-v129.png",171915,"6162afad44be83dedea7"],["dragon-sideAttack-p0-v118.webp",1283536,"99e38034d62572bd8fd9"],["dragon-sideAttack-p1-v118.webp",1318150,"715b9ef1ca9a1c54fe23"],["dragon-sideAttack-p2-v118.webp",1438034,"7523e89b7c7007f905bb"],["dragon-sideAttack-p3-v118.webp",1415258,"b322f8656fc9d0620cc4"],["dragon-sideWalk-p0-v118.webp",1323146,"f1182a3130285fe31d18"],["dragon-sideWalk-p1-v118.webp",1364292,"227db428ec84b3446351"],["dragon-sideWalk-p2-v118.webp",1281892,"b759f25af6274cd33bea"],["dragon-sideWalk-p3-v118.webp",1400748,"3ea9e6d5452d296f7ed3"],["evolved-back-v76.png",2331512,"568060d1fc6efb34c793"],["evolved-front-v76.png",2322797,"0623ec68b19f7b51e825"],["evolved-side-attack-v76.png",1876398,"931f9e1936dde61c9e98"],["evolved-side-walk-v76.png",1868168,"63f47d355e1d637fd6a2"],["flame-dragon-v92.png",2202060,"c103876fcbf44c1ef80f"],["hound-motion-v55.webp",1464684,"41d46beeb2684466d56a"],["houses-front-v45.webp",1807946,"98f9a0b9454c2f1f9c9c"],["nature-props-v2.webp",1361320,"fca3cccc666e3e32fe77"],["reference-materials-v5.jpg",393922,"b99109ba5c6d509da312"],["robot-arms-clean-v166.png",912085,"9a0adb4cfd56893b7e8b",true],["robot-held-upper-v136.webp",1762160,"1fa58d116d8ed084ac7c"],["robot-integrated-v135.webp",1200916,"16ab8796614bde19b9a0"],["robot-lower-kit-v136.webp",978812,"0cb9ad756b35c98ec413"],["robot-torso-clean-v166.png",896206,"5581f4950befbfc34cac",true],["terrain-grass-v161.webp",9026,"3418b5a19ee14297fa8c",true],["terrain-materials-v10.webp",1641702,"7be2ed5d1b636ca98681"],["terrain-road-0-v161.webp",125980,"71ddeb3e35c0a1d0953d",true],["terrain-road-1-v161.webp",123364,"882c60358d510e30a80e",true],["terrain-road-2-v161.webp",118238,"ec16f0baa332e22f004f",true],["terrain-road-3-v161.webp",123748,"083f6f96234940e44d07",true],["terrain-road-4-v161.webp",127298,"24e318d5a1dec9d34ef7",true],["terrain-road-5-v161.webp",124596,"16e4d48699c997b4e34c",true],["terrain-road-6-v161.webp",130338,"dd4b610334e432020d83",true],["terrain-road-7-v161.webp",125624,"b79739e0843358bef681",true],["terrain-road-8-v161.webp",126234,"75d89df1cad6c59c5865",true],["tower-front-v35.webp",1753300,"e92dd37a55ee190c40d0"],["tower-tiers-v40.webp",1981748,"b7c36325e752bfd2118e"],["tower-upgrades-v10.webp",1655004,"74381f9d58d38589023d"],["woodland-atlas-v1.webp",1755954,"7c8381c981a5da7a725a"]]){manifest[name]={bytes,hash};if(local)manifest[name].local=local;}module.exports={manifest,config:{"diagnosticFreezeTrace":true,"version":"wechat627","diagnosticBuild":"BN19R10-C3-REBUILT-P0-COW8D-PF1-CLAUDE-R12-GUIDES-SOLO-PF4","diagnosticRelay":{"enabled":false,"approvedOrigin":""},"preparedArt":true,"assetBase":"https://demon-and-elves-whxh-d9gqr3083ac71b751.webapps.tcloudbase.com/assets/"}};
+diff --git a/js/main.js b/js/main.js
+index f3f6529..4dc6e1b 100644
+--- a/js/main.js
++++ b/js/main.js
+@@ -1607,7 +1607,8 @@ function*expandSaveWork(graph){if(!graph||!Array.isArray(graph.nodes)||graph.nod
+ return{entry:graph.entry,nodes};}
+ function*compactSaveJSON(graph){const chunks=['{"version":2,"savedAt":'+Date.now()+',"graph":{"entry":'+JSON.stringify(graph.entry)+',"schemas":'+JSON.stringify(graph.schemas)+',"nodes":['];let size=chunks[0].length;for(let i=0;i<graph.nodes.length;i+=32){const text=(i?',':'')+JSON.stringify(graph.nodes.slice(i,i+32)).slice(1,-1);size+=text.length;if(size>12000000)throw Error('当前进度过大，原档案未覆盖');chunks.push(text);yield i/graph.nodes.length;}
+ chunks.push(']}}');return chunks.join('');}
+-if(wxRuntime)wxRuntime.decodeSaveEnvelope=text=>runSaveWork(parseSaveJSON(text,24000000));function releaseCanvasBacking627(art){if(!art||art===canvas||wxRuntime)return;try{if(typeof art.getContext==='function'){art.width=1;art.height=1;}else if(!wxRuntime&&typeof art.close==='function')art.close();}catch(_){}}
++if(wxRuntime)wxRuntime.decodeSaveEnvelope=text=>runSaveWork(parseSaveJSON(text,24000000));function tintBN(c,s,w,h){c.fillStyle=s;if(!window.screenTintBN?.(c,s,w,h))c.fillRect(0,0,w,h);}
++function releaseCanvasBacking627(art){if(!art||art===canvas||wxRuntime)return;try{if(typeof art.getContext==='function'){art.width=1;art.height=1;}else if(!wxRuntime&&typeof art.close==='function')art.close();}catch(_){}}
+ class SceneTiles200{constructor(size,scale,budget){this.size=size;this.requestedScale=scale;this.scale=Math.ceil(size*scale)/size;this.budget=budget;this.tiles=new Map();this.bytes=0;this.rebuilds=0;}
+ invalidate(key){const t=this.tiles.get(key);if(t)t.dirty=true;}
+ clear(){releaseCanvasBacking627(this.fallbackScratch200);this.fallbackScratch200=null;for(const tile of this.tiles.values())releaseCanvasBacking627(tile.art);releaseCanvasBacking627(this.front?.art);this.tiles.clear();this.bytes=0;this.front=null;this.visibleCells614=null;this.wanted566?.clear();}
+@@ -1708,7 +1709,7 @@ const overwrite=panel.confirm==='overwrite',confirmedMeta=meta;const saveWrite=a
+ const seconds=Math.ceil((saveNow()-operationStarted)/1000);panel.progress=100;panel.notice=(panel.mode==='save'?`已保存到 ${slot} 号档案`:`已读取 ${slot} 号档案`)+` · ${seconds} 秒`;this.saveNotice=panel.notice+(panel.mode==='load'?'，点击继续游戏':'');sfx('save',null,true);this.draw();await new Promise(resolve=>setTimeout(resolve,32));if(panel.mode==='load')this.saveSlotsPanel=null;} catch(error){panel.notice='操作失败，原档案未删除：'+(error.message||'请检查存储空间');panel.confirm=null;}
+ finally{panel.busy=false;markStage('显示界面');this.draw();markStage('完成');timing.totalMs=Math.round(saveNow()-operationStarted);this.lastSaveTiming=timing;console.info?.('SAVE_PERF147',JSON.stringify(timing));wxRuntime?.resyncViewport415?.();}};
+ if(panel.adManualBN&&panel.mode==='save'){const result=this.rewardAdBN?.watchManual(panel,slot,saveWrite);if(result!==false&&result!==undefined)return result;panel.notice='广告暂不可用，本次未保存';this.draw();return;}return saveWrite();}
+-drawSaveSlots(){const panel=this.saveSlotsPanel;if(!panel)return;const c=this.ctx,L=this.saveSlotsLayout();c.save();if(this.pauseBackdrop)c.drawImage(this.pauseBackdrop,0,0,viewportWidth,viewportHeight);if(this.rewardAdBN?.manualPlaying())this.fillDisplay(this.pauseOverlayColorBN());else{c.fillStyle='rgba(4,15,10,.6)';c.fillRect(0,0,viewportWidth,viewportHeight);}if(!panel.busy){this.uiFrame504(c,L.x,L.y,L.w,L.h);c.textAlign='center';c.fillStyle='#f2edd5';c.font='bold 20px sans-serif';drawDisplayText(c,panel.mode==='save'?'保存档案 · 10 个档位':'选择游玩档案',viewportWidth/2,L.y+40);for(const originalButton of L.buttons){const hb={...originalButton,id:'save-ui:'+originalButton.id+':'+(originalButton.slot||''),x:originalButton.x-3,y:originalButton.y-3,w:originalButton.w+6,h:originalButton.h+6},pose=this.buttonBounceBN?.pose(hb,originalButton.text||'档位',false)||hb,bs=pose.w/hb.w,b={...originalButton,x:pose.x+3*bs,y:pose.y+3*bs,w:originalButton.w*bs,h:originalButton.h*bs};c.fillStyle=nativeKey(b.id==='slot'?(b.slot===panel.selected?'#315b43':'#284554'):b.id==='action'?'#09a650':'#284554');if(panel.pressed===b.id+':'+(b.slot||''))c.fillStyle='#669778';drawRoundRect(c,b.x,b.y,b.w,b.h,6);c.fill();c.fillStyle='#fff';c.font=`bold ${14*bs}px sans-serif`;if(b.id==='slot'){const m=panel.slots[b.slot-1];c.textAlign='left';const dates=panel.dateLabels||(panel.dateLabels=new Map());let date='';if(m?.savedAt){if(!dates.has(m.savedAt))dates.set(m.savedAt,new Date(m.savedAt).toLocaleString());date=dates.get(m.savedAt);}
++drawSaveSlots(){const panel=this.saveSlotsPanel;if(!panel)return;const c=this.ctx,L=this.saveSlotsLayout();c.save();if(this.pauseBackdrop)c.drawImage(this.pauseBackdrop,0,0,viewportWidth,viewportHeight);if(this.rewardAdBN?.manualPlaying())this.fillDisplay(this.pauseOverlayColorBN());else tintBN(c,'rgba(4,15,10,.6)',viewportWidth,viewportHeight);if(!panel.busy){this.uiFrame504(c,L.x,L.y,L.w,L.h);c.textAlign='center';c.fillStyle='#f2edd5';c.font='bold 20px sans-serif';drawDisplayText(c,panel.mode==='save'?'保存档案 · 10 个档位':'选择游玩档案',viewportWidth/2,L.y+40);for(const originalButton of L.buttons){const hb={...originalButton,id:'save-ui:'+originalButton.id+':'+(originalButton.slot||''),x:originalButton.x-3,y:originalButton.y-3,w:originalButton.w+6,h:originalButton.h+6},pose=this.buttonBounceBN?.pose(hb,originalButton.text||'档位',false)||hb,bs=pose.w/hb.w,b={...originalButton,x:pose.x+3*bs,y:pose.y+3*bs,w:originalButton.w*bs,h:originalButton.h*bs};c.fillStyle=nativeKey(b.id==='slot'?(b.slot===panel.selected?'#315b43':'#284554'):b.id==='action'?'#09a650':'#284554');if(panel.pressed===b.id+':'+(b.slot||''))c.fillStyle='#669778';drawRoundRect(c,b.x,b.y,b.w,b.h,6);c.fill();c.fillStyle='#fff';c.font=`bold ${14*bs}px sans-serif`;if(b.id==='slot'){const m=panel.slots[b.slot-1];c.textAlign='left';const dates=panel.dateLabels||(panel.dateLabels=new Map());let date='';if(m?.savedAt){if(!dates.has(m.savedAt))dates.set(m.savedAt,new Date(m.savedAt).toLocaleString());date=dates.get(m.savedAt);}
+ drawDisplayText(c,b.slot+' 号 · '+(m?((Number.isInteger(m.playerCount)?m.playerCount+'人 · ':'')+(m.label||'游戏进度')):'空档位'),b.x+12*bs,b.y+(originalButton.h<40?b.h/2+5*bs:20*bs),b.w-24*bs);if(originalButton.h>=40&&m){c.font=`${11*bs}px sans-serif`;c.fillStyle='#ced8cc';drawDisplayText(c,date+(m.elapsed==null?'':` · 已玩 ${Math.floor(m.elapsed/60)}:${String(m.elapsed%60).padStart(2,'0')}`),b.x+12*bs,b.y+b.h-10*bs,b.w-24*bs);}
+ c.textAlign='center';}else drawDisplayText(c,b.text,b.x+b.w/2,b.y+b.h/2+5*bs,b.w-8*bs);}
+ c.font='12px sans-serif';c.fillStyle='#eadcab';drawDisplayText(c,(panel.page+1)+' / 2',L.landscape396?L.pageX:viewportWidth/2,L.landscape396?L.pageY:L.bottom-49);drawDisplayText(c,panel.notice,viewportWidth/2,L.landscape396?L.noticeY:L.bottom+20,viewportWidth-24);if(!L.landscape396){c.fillStyle='#bac9ba';c.font='10px sans-serif';drawDisplayText(c,'仅保存在当前设备；清除网站数据会删除档案',viewportWidth/2,L.bottom+36,viewportWidth-24);}}
+@@ -2841,7 +2842,7 @@ relicPanelLayout(){const canRefill=relicShieldLevel(this.relicRobot()||{})<DRAGO
+ const{x,y,w,h}=this.popupFrame515();return{x,y,w,h,buttons:[{id:'blade',x:x+16,y:y+160,w:w-32,h:42},{id:'shield',x:x+16,y:y+208,w:w-32,h:42},...(canRefill?[{id:'refill',x:x+16,y:y+256,w:w-32,h:38}]:[]),{id:'close',x:x+16,y:y+h-49,w:w-32,h:38}]};}
+ handleRelicPanelTap(x,y){const L=this.relicPanelLayout();const hit=L.buttons.find(b=>x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h);if(hit?.id==='close'||x<L.x||x>L.x+L.w||y<L.y||y>L.y+L.h){this.relicPanel=false;return;}
+ if(!hit)return;const error=this.equipDragonRelic(this.relicRobot(),hit.id);this.showToast(error||(hit.id==='blade'?'屠龙刀加装成功':hit.id==='shield'?'护盾充能完成':'护罩已补满'));sfx(error?'error':'upgrade',null,true);}
+-drawRelicPanel(ctx,cw,ch){if(!this.relicPanel)return;const L=this.relicPanelLayout(),r=this.relicRobot();ctx.save();ctx.fillStyle='rgba(0,0,0,.48)';ctx.fillRect(0,0,cw,ch);ctx.fillStyle='rgba(27,47,51,.96)';this.uiFrame504(ctx,L.x,L.y,L.w,L.h);ctx.strokeStyle='#D8B75D';ctx.lineWidth=2;ctx.stroke();ctx.textAlign='center';ctx.fillStyle='#FFE6A1';ctx.font='bold 20px sans-serif';drawDisplayText(ctx,'屠龙装备',L.infoCenter396||cw/2,L.y+40);ctx.font='13px sans-serif';ctx.fillStyle='#DAE9E9';drawDisplayText(ctx,`神器 ${this.dragonRelics} 件${r?.relicSpareParts?' · 备用件 '+r.relicSpareParts:''} · 每次消耗 1 件`,L.infoCenter396||cw/2,L.y+56);drawDisplayText(ctx,r?`刀 ${r.relicBladeLevel||0}/6 · 盾防御 ${relicShieldLevel(r)}/6 · 额外攻击 +${relicBonus(r,'Blade','attack')}`:'请靠近自己的机器人',L.infoCenter396||cw/2,L.y+78,(L.infoW396||L.w)-24);ctx.font='12px sans-serif';ctx.fillStyle='#AEEFF5';drawDisplayText(ctx,r?`全部攻击技能继承屠龙刀 · 对龙/史莱姆/大本营 +${Math.round((r.relicBladeLevel||0)*(DRAGON_RELIC_DAMAGE_MUL-1)*100)}%`:'刀与盾防御最多6级，护盾容量可一直叠加',L.infoCenter396||cw/2,L.y+100,(L.infoW396||L.w)-24);const shieldLevel=r?relicShieldLevel(r):0;const relicDefense=`防御 +${shieldLevel*DRAGON_RELIC_ARMOR_PER_LEVEL+(r?relicBonus(r,'Shield','armor'):0)} · 龙/史莱姆减伤 ${Math.round(shieldLevel*DRAGON_RELIC_DRAGON_RESIST_PER_LEVEL*100)}%`;drawDisplayText(ctx,relicDefense,L.infoCenter396||cw/2,L.y+117,(L.infoW396||L.w)-24);if(L.landscape396)drawDisplayText(ctx,'护盾耗尽后防御仍有效',L.infoCenter396,L.y+134,(L.infoW396||L.w)-24);const nextItem=(r?.relicSpareParts>0?r.relicSpareItems?.[0]:this.dragonRelicItems?.[0])||{};drawDisplayText(ctx,shieldLevel>=6?`先补损耗，溢出增加上限 · 护甲、减伤不变`:
++drawRelicPanel(ctx,cw,ch){if(!this.relicPanel)return;const L=this.relicPanelLayout(),r=this.relicRobot();ctx.save();tintBN(ctx,'rgba(0,0,0,.48)',cw,ch);ctx.fillStyle='rgba(27,47,51,.96)';this.uiFrame504(ctx,L.x,L.y,L.w,L.h);ctx.strokeStyle='#D8B75D';ctx.lineWidth=2;ctx.stroke();ctx.textAlign='center';ctx.fillStyle='#FFE6A1';ctx.font='bold 20px sans-serif';drawDisplayText(ctx,'屠龙装备',L.infoCenter396||cw/2,L.y+40);ctx.font='13px sans-serif';ctx.fillStyle='#DAE9E9';drawDisplayText(ctx,`神器 ${this.dragonRelics} 件${r?.relicSpareParts?' · 备用件 '+r.relicSpareParts:''} · 每次消耗 1 件`,L.infoCenter396||cw/2,L.y+56);drawDisplayText(ctx,r?`刀 ${r.relicBladeLevel||0}/6 · 盾防御 ${relicShieldLevel(r)}/6 · 额外攻击 +${relicBonus(r,'Blade','attack')}`:'请靠近自己的机器人',L.infoCenter396||cw/2,L.y+78,(L.infoW396||L.w)-24);ctx.font='12px sans-serif';ctx.fillStyle='#AEEFF5';drawDisplayText(ctx,r?`全部攻击技能继承屠龙刀 · 对龙/史莱姆/大本营 +${Math.round((r.relicBladeLevel||0)*(DRAGON_RELIC_DAMAGE_MUL-1)*100)}%`:'刀与盾防御最多6级，护盾容量可一直叠加',L.infoCenter396||cw/2,L.y+100,(L.infoW396||L.w)-24);const shieldLevel=r?relicShieldLevel(r):0;const relicDefense=`防御 +${shieldLevel*DRAGON_RELIC_ARMOR_PER_LEVEL+(r?relicBonus(r,'Shield','armor'):0)} · 龙/史莱姆减伤 ${Math.round(shieldLevel*DRAGON_RELIC_DRAGON_RESIST_PER_LEVEL*100)}%`;drawDisplayText(ctx,relicDefense,L.infoCenter396||cw/2,L.y+117,(L.infoW396||L.w)-24);if(L.landscape396)drawDisplayText(ctx,'护盾耗尽后防御仍有效',L.infoCenter396,L.y+134,(L.infoW396||L.w)-24);const nextItem=(r?.relicSpareParts>0?r.relicSpareItems?.[0]:this.dragonRelicItems?.[0])||{};drawDisplayText(ctx,shieldLevel>=6?`先补损耗，溢出增加上限 · 护甲、减伤不变`:
+ `下一件：攻击+${nextItem.attack||0} 护甲+${nextItem.armor||0} 护罩+${nextItem.shield||0}`,L.infoCenter396||cw/2,L.y+(L.landscape396?151:139),(L.infoW396||L.w)-24);const available=this.dragonRelics+(r?.relicSpareParts||0);for(const b of L.buttons){let label,color='#52656A';if(b.id==='blade'){label=r?.relicBladeLevel>=6?'屠龙刀已满 6/6':`屠龙刀 · 伤害+${Math.round((DRAGON_RELIC_DAMAGE_MUL-1)*100)}%`;if(r&&(r.relicBladeLevel||0)<6&&available)color='#94742C';}
+ if(b.id==='shield'){label=shieldLevel>=6?`充能+${relicEnergyPerItem(nextItem)} · 溢出扩容`:
+ `护盾+${relicEnergyPerItem(nextItem)}并补满`;if(r&&available)color='#167E92';}
+@@ -3489,7 +3490,7 @@ const levelTen=this.buildings.filter(b=>b.type==='wall'&&b.ownerSlot==null&&b.le
+ if(this.earlyWallShareCycleArmed)for(const b of this.buildings)
+ if(b.type==='wall'&&b.ownerSlot==null&&b.level<10&&b.dead&&b.wallDestroyedByHostile413===true&&!this.earlyWallShareRescueWalls.includes(b))this.earlyWallShareRescueWalls.push(b);const pending=this.earlyWallShareCollapseSerial>this.earlyWallShareClaimedSerial;if(this.earlyWallShareCycleArmed&&!live.length&&this.wallShareLastRemovalHostile413&&levelTen.some(b=>b.dead&&b.wallDestroyedByHostile413===true)){this.earlyWallShareCycleArmed=false;this.earlyWallShareCollapseSerial++;this.wxUiDirty=true;wxRuntime?.wake?.();this.showToast('6级及以上前期城墙已被摧毁！\n前期可分享恢复一次，不占用10级救援');this.toast.time=5200;}
+ if((pending||this.earlyWallShareCollapseSerial>this.earlyWallShareClaimedSerial)&&!this.earlyWallShareCycleArmed){for(const b of this.buildings)if(b.type==='wall'&&b.ownerSlot==null&&b.level<10&&b.dead&&b.wallDestroyedByHostile413===true&&!this.earlyWallShareRescueWalls.includes(b))this.earlyWallShareRescueWalls.push(b);}}
+-drawShareRescueOffer(){if(!this.shareRescueVisible616())return;const L=this.shareRescueLayout();if(!L)return;const c=this.ctx,pulse=.55+.35*Math.sin((this.supportTime||0)*.009),elfAd=L.kind==='player'&&this.adElfReviveBN(),pending=elfAd?this.rewardAdBN?.playerPlaying?.():this.shareRewardPending,unsupported=elfAd?!this.rewardAdBN?.playerSupported?.():isWx&&wx.__demonElvesShareUnavailable;c.save();if(this.player.dead||['walls','earlyWalls'].includes(L.kind))c.fillStyle='rgba(0,0,0,.38)',c.fillRect(0,0,viewportWidth,viewportHeight);c.fillStyle='rgba(45,20,18,.95)';c.strokeStyle=nativeCanvasString(`rgba(255,213,79,${pulse})`);c.lineWidth=3;this.uiFrame504(c,L.x,L.y,L.w,L.h);c.textAlign='center';c.fillStyle='#FFE082';c.font='bold 17px sans-serif';drawDisplayText(c,L.title,L.x+L.w/2,L.y+36,L.w-20);c.fillStyle='#FFF3E0';c.font='12px sans-serif';drawDisplayText(c,(elfAd&&this.rewardAdBN?.playerNotice?.())||L.detail,L.x+L.w/2,L.y+52,L.w-20);if(L.continueButton){c.fillStyle=this.shareRewardPending?'#555':'#616161';drawRoundRect(c,L.continueButton.x,L.continueButton.y,L.continueButton.w,L.continueButton.h,8);c.fill();c.fillStyle='#FFF';c.font='bold 14px sans-serif';drawDisplayText(c,L.continueLabel||'继续游戏',L.continueButton.x+L.continueButton.w/2,L.continueButton.y+25,L.continueButton.w-10);}
++drawShareRescueOffer(){if(!this.shareRescueVisible616())return;const L=this.shareRescueLayout();if(!L)return;const c=this.ctx,pulse=.55+.35*Math.sin((this.supportTime||0)*.009),elfAd=L.kind==='player'&&this.adElfReviveBN(),pending=elfAd?this.rewardAdBN?.playerPlaying?.():this.shareRewardPending,unsupported=elfAd?!this.rewardAdBN?.playerSupported?.():isWx&&wx.__demonElvesShareUnavailable;c.save();if(this.player.dead||['walls','earlyWalls'].includes(L.kind))tintBN(c,'rgba(0,0,0,.38)',viewportWidth,viewportHeight);c.fillStyle='rgba(45,20,18,.95)';c.strokeStyle=nativeCanvasString(`rgba(255,213,79,${pulse})`);c.lineWidth=3;this.uiFrame504(c,L.x,L.y,L.w,L.h);c.textAlign='center';c.fillStyle='#FFE082';c.font='bold 17px sans-serif';drawDisplayText(c,L.title,L.x+L.w/2,L.y+36,L.w-20);c.fillStyle='#FFF3E0';c.font='12px sans-serif';drawDisplayText(c,(elfAd&&this.rewardAdBN?.playerNotice?.())||L.detail,L.x+L.w/2,L.y+52,L.w-20);if(L.continueButton){c.fillStyle=this.shareRewardPending?'#555':'#616161';drawRoundRect(c,L.continueButton.x,L.continueButton.y,L.continueButton.w,L.continueButton.h,8);c.fill();c.fillStyle='#FFF';c.font='bold 14px sans-serif';drawDisplayText(c,L.continueLabel||'继续游戏',L.continueButton.x+L.continueButton.w/2,L.continueButton.y+25,L.continueButton.w-10);}
+ c.fillStyle=pending||unsupported?'#6D6D6D':'#2E7D32';drawRoundRect(c,L.button.x,L.button.y,L.button.w,L.button.h,8);c.fill();c.fillStyle='#FFF';c.font=`bold ${['walls','earlyWalls'].includes(L.kind)?13:15}px sans-serif`;drawDisplayText(c,unsupported?(elfAd?'广告暂不可用':'此平台暂不支持好友分享'):pending?(elfAd?'等待广告返回…':'等待分享返回…'):L.action,L.button.x+L.button.w/2,L.button.y+25,L.button.w-10);c.restore();}
+ storageLimitMessage(kind='资源'){if(this.trollDifficulty==='easy'&&this.operationGuideModeR13())return `${kind}已达上限，建造或升级仓库可继续采集`;return `仓库${kind}已满`;}
+ updateEasyEconomyHints(){const state=this.easyEconomyHintState||(this.easyEconomyHintState={storage:false,population:false});if(!this.operationGuideModeR13()||this.trollDifficulty!=='easy'||!['prep','hunt'].includes(this.state)){state.storage=false;state.population=false;return;}
+@@ -4738,7 +4739,7 @@ try{this.drawFrame398(interpolated);this.displayTransform398(this.ctx);this.draw
+ finally{buildingOverlayCtxBN=null;if(clipped400)this.ctx.restore();this.displayRotationAngle398=0;this.displayRotationScale398=1;this.displayTransform398(this.ctx);if(!presented400)this.cancelDisplayRotation398();else if(finished&&this.displayRotation398===t)this.displayRotation398=null;}}
+ drawPlayerGroundAura(ctx,now){const p=this.player;if(this.ghostElfAPI?.stealth())return;if(!p||p.dead)return;const host=this.ghostElfAPI?.host,v=p.drivingTank&&!p.drivingTank.dead?p.drivingTank:null;const target=host||v||p,scale=v?(v.isRobot?1:1+(v.visualLevel||0)*.012):(p.visualScale||1)*(p.relicElf?1.35:1);const rx=host?Math.max(35*scale*.8,(host.radius||0)*1.23):(v?(v.isRobot?69:65):35)*scale*.8;const ry=rx*.48,y=target.y+(host?(host.waveMammothBN?23:host instanceof MiniTroll?22:host.waveHound||host.waveBat||host.waveGriffinBN||host.waveRangedTrollBN||host.waveStone?9:host.evolved?31:25):(v?(v.isRobot?43:29):24)*scale);const phase=now*.00065,pulse=.92+Math.sin(now*.002)*.08;ctx.save();ctx.translate(target.x,y);ctx.scale(1,ry/rx);ctx.globalAlpha=pulse;if(!this.playerAuraLight){const lightCanvas=document.createElement('canvas');lightCanvas.width=256;lightCanvas.height=256;const lc=lightCanvas.getContext('2d'),light=lc.createRadialGradient(128,128,0,128,128,128);light.addColorStop(0,'rgba(255,245,177,.38)');light.addColorStop(.55,'rgba(255,222,107,.32)');light.addColorStop(.81,'rgba(255,226,122,.46)');light.addColorStop(.88,'rgba(255,242,171,.55)');light.addColorStop(1,'rgba(255,222,110,0)');lc.fillStyle=light;lc.fillRect(0,0,256,256);this.playerAuraLight=lightCanvas;}
+ ctx.imageSmoothingEnabled=true;ctx.drawImage(this.playerAuraLight,-rx*1.13,-rx*1.13,rx*2.26,rx*2.26);ctx.beginPath();ctx.arc(0,0,rx,0,Math.PI*2);ctx.strokeStyle='rgba(255,226,124,0.18)';ctx.lineWidth=5;ctx.stroke();ctx.strokeStyle='rgba(255,247,193,0.95)';ctx.lineWidth=1.5;ctx.stroke();ctx.beginPath();ctx.arc(0,0,rx*.91,0,Math.PI*2);ctx.strokeStyle='rgba(255,236,161,.32)';ctx.lineWidth=.65;ctx.stroke();ctx.beginPath();ctx.arc(0,0,rx,phase,phase+.6);ctx.strokeStyle='#fff8cb';ctx.lineWidth=2;ctx.stroke();const a=phase+Math.PI,x=Math.cos(a)*rx*.84,oy=Math.sin(a)*rx*.84;ctx.beginPath();ctx.arc(x,oy,3.2,0,Math.PI*2);ctx.strokeStyle='rgba(255,240,157,0.75)';ctx.lineWidth=1;ctx.stroke();ctx.restore();}
+-drawFrame398(interpolated=false){labelRasterBudget=8;uiTextSnap422=false;const ctx=this.ctx;this.displayTransform398(ctx);ctx.imageSmoothingEnabled=false;const cw=viewportWidth;const ch=viewportHeight;if(this.roundStarting){uiTextSnap422=true;this.fillDisplay('#1c3424');ctx.textAlign='center';ctx.fillStyle='#e4f3db';ctx.font='bold 22px sans-serif';drawDisplayText(ctx,'正在准备新一局…',cw/2,ch/2);return;}
++drawFrame398(interpolated=false){labelRasterBudget=8;uiTextSnap422=false;const ctx=this.ctx;this.displayTransform398(ctx);ctx.imageSmoothingEnabled=false;const cw=viewportWidth;const ch=viewportHeight;if(this.roundStarting){window.tintProbeBN?.();uiTextSnap422=true;this.fillDisplay('#1c3424');ctx.textAlign='center';ctx.fillStyle='#e4f3db';ctx.font='bold 22px sans-serif';drawDisplayText(ctx,'正在准备新一局…',cw/2,ch/2);return;}
+ if(this.cardPresentation?.modal()){
+  const top=wxRuntime?.viewport().top||0,full=wxRuntime?.viewport().fullHeight||ch;
+  if(!this.ghostRevealBackdrop){const art=document.createElement('canvas'),k=Math.min(1,560/Math.max(cw,full));art.width=Math.max(1,Math.round(cw*k));art.height=Math.max(1,Math.round(full*k));art.getContext('2d').drawImage(this.canvas,0,0,art.width,art.height);this.ghostRevealBackdrop={art};resetTouchGesture627();}
+@@ -4757,7 +4758,7 @@ if((((wxRuntime||this.state==='start')&&this.sessionMenuOpen)||this.demonPanel||
+ else c.drawImage(this.canvas,0,0,layer.width,layer.height);this.pauseBackdrop=layer;}
+ this.drawModalBackdropBN(ctx,this.pauseBackdrop,cw,wxRuntime?.viewport().fullHeight||ch,wxRuntime?.viewport().top||0);uiTextSnap422=true;if(this.allyDataPanel)this.drawAllyDataPanel();else if(this.demonPanel)this.drawDemonPanel();else this.drawSessionMenu();return;}
+ if(!this.sessionMenuOpen)this.pauseNeedsFreshScene=false;if(this.saveSlotsPanel){uiTextSnap422=true;this.drawSaveSlots();return;}
+-if(this.state==='start'){uiTextSnap422=true;this.drawStartScreen();this.drawSaveSlots();return;}
++if(this.state==='start'){window.tintProbeBN?.();uiTextSnap422=true;this.drawStartScreen();this.drawSaveSlots();return;}
+ if(!interpolated) this.updateCamera();ctx.imageSmoothingEnabled=false;if(wxRuntime)this.clearDisplay398(ctx);const view588=wxRuntime?.viewport();if(!wxRuntime||this.displayRotationAngle398||view588.top||(view588.fullHeight||viewportHeight)!==viewportHeight)this.fillDisplay('#1B5E20');ctx.save();const z=this.zoom();const now=Date.now();ctx.scale(z,z);const quake=this.evolveQuakeOffset();ctx.translate(-this.camera.x+quake.x/z,-this.camera.y+quake.y/z);
+ buildingOverlayCtxBN=ctx;const bs=z*renderDensity,bx=-this.camera.x*bs,by=(view588?.top||0)*renderDensity-this.camera.y*bs,turning=this.displayRotationAngle398||(this.displayRotationScale398||1)!==1;
+ buildingOverlayScaleBN=turning?0:bs;buildingOverlayDxBN=turning?-quake.x/z:Math.round(bx);buildingOverlayDyBN=turning?-quake.y/z:Math.round(by);
+@@ -4927,7 +4928,7 @@ drawSettingsGear514(target,b,diameter,k){const w=b.w,h=diameter+23*k,art=this.ca
+ let extent=0;for(let i=0;i<points.length;i++){const p=points[i],prev=points[(i+points.length-1)%points.length],next=points[(i+1)%points.length];for(let n=0;n<=32;n++){const t=n/32,u=1-t;extent=Math.max(extent,Math.abs(u*u*(prev[0]+p[0])/2+2*u*t*p[0]+t*t*(p[0]+next[0])/2),Math.abs(u*u*(prev[1]+p[1])/2+2*u*t*p[1]+t*t*(p[1]+next[1])/2));}}
+ for(const p of points){p[0]*=radius/extent;p[1]*=radius/extent;}
+ const gearPath=(scale,hole,dy)=>{c.beginPath();const last=points[points.length-1],first=points[0];c.moveTo((last[0]+first[0])/2*scale,(last[1]+first[1])/2*scale+dy);for(let i=0;i<points.length;i++){const p=points[i],next=points[(i+1)%points.length];c.quadraticCurveTo(p[0]*scale,p[1]*scale+dy,(p[0]+next[0])/2*scale,(p[1]+next[1])/2*scale+dy);}c.closePath();c.moveTo(radius*hole,dy);c.arc(0,dy,radius*hole,0,Math.PI*2,true);c.closePath();};const depth=radius*.035;gearPath(.935,.38,depth);c.fillStyle='#95733C';c.shadowColor='rgba(18,24,12,.38)';c.shadowBlur=2*G.k;c.shadowOffsetY=1*G.k;c.fill();c.shadowBlur=0;c.shadowOffsetY=0;gearPath(.935,.38,-depth);const gold=c.createLinearGradient(0,-radius,0,radius);gold.addColorStop(0,'#E7CA83');gold.addColorStop(.42,'#D9B368');gold.addColorStop(1,'#BE984F');c.fillStyle=gold;c.fill();c.restore();c.textAlign='center';c.textBaseline='middle';c.fillStyle='#fffdf2';c.font=nativeCanvasString(`bold ${13*G.k}px sans-serif`);c.shadowBlur=0;c.shadowOffsetY=0;drawDisplayText(c,'设置',cx,b.y+diameter+10*G.k);c.shadowBlur=0;c.shadowOffsetY=0;});this.drawScreenBitmap411(target,art,b.x,b.y,w,h);}
+-drawSessionMenu(){if(this.tutorial?.finished)return;const c=this.ctx,b=this.sessionMenuRect();c.save();const G=this.hudGeometry504();this.drawSettingsGear514(c,b,G.land?G.resource.h*.82:38*G.k,G.k*.86);if(this.sessionMenuOpen){c.fillStyle=this.pauseOverlayColorBN();c.fillRect(0,0,viewportWidth,viewportHeight);const buttons=this.sessionMenuButtons(),{x,y,w,h}=this.popupFrame515(),bottom=y+h-34;this.uiFrame504(c,x,y,w,h);c.textAlign='center';c.textBaseline='middle';c.fillStyle='#fffdf2';c.font='bold 24px sans-serif';drawDisplayText(c,this.audioSettingsOpen?'游戏设置':'暂停菜单',x+w/2,y+36);this.uiRule504(c,x+18,y+52,w-36);for(const originalButton of buttons){const b=originalButton.id==='volume'?originalButton:(this.buttonBounceBN?.pose(originalButton,originalButton.text,originalButton.id==='superChallenge'&&this.state!=='start')||originalButton);const on=b.id==='resume'||b.id==='showFps'&&wxRuntime?.hudPreferences?.value.fps!==false||b.id==='showNetwork'&&wxRuntime?.hudPreferences?.value.network!==false||b.id==='soundToggle'&&gameSound.enabled||b.id==='orientationPortrait'&&this.gameOrientation415==='portrait'||b.id==='orientationLandscape'&&this.gameOrientation415==='landscape',color=b.id==='superChallenge'?(this.state!=='start'?'#555e65':this.superChallenge580?'#a55735':'#76533d'):b.id==='exit'?'#984740':on?'#09a650':'#284554';this.uiButton504(c,b,color);if(b.id==='volume'){const compact=b.h<36,yy=b.y+b.h-(compact?6:12),left=b.x+16,ww=b.w-32;c.save();c.lineCap='round';c.lineWidth=4;c.strokeStyle='#617978';c.beginPath();c.moveTo(left,yy);c.lineTo(left+ww,yy);c.stroke();c.strokeStyle='#19c878';c.beginPath();c.moveTo(left,yy);c.lineTo(left+ww*gameSound.volume,yy);c.stroke();c.beginPath();c.arc(left+ww*gameSound.volume,yy,compact?5:9,0,Math.PI*2);c.fillStyle='#f6df9a';c.fill();c.strokeStyle='#a48243';c.lineWidth=1.5;c.stroke();c.restore();}c.fillStyle='#fffdf2';c.font=nativeCanvasString(`bold ${b.fontSize}px sans-serif`);c.textAlign='center';c.textBaseline='middle';drawDisplayText(c,b.text,b.x+b.w/2,b.y+b.h/2-(b.id==='volume'?6:0),b.w-12);this.drawPressedButton(b);}
++drawSessionMenu(){if(this.tutorial?.finished)return;const c=this.ctx,b=this.sessionMenuRect();c.save();const G=this.hudGeometry504();this.drawSettingsGear514(c,b,G.land?G.resource.h*.82:38*G.k,G.k*.86);if(this.sessionMenuOpen){tintBN(c,this.pauseOverlayColorBN(),viewportWidth,viewportHeight);const buttons=this.sessionMenuButtons(),{x,y,w,h}=this.popupFrame515(),bottom=y+h-34;this.uiFrame504(c,x,y,w,h);c.textAlign='center';c.textBaseline='middle';c.fillStyle='#fffdf2';c.font='bold 24px sans-serif';drawDisplayText(c,this.audioSettingsOpen?'游戏设置':'暂停菜单',x+w/2,y+36);this.uiRule504(c,x+18,y+52,w-36);for(const originalButton of buttons){const b=originalButton.id==='volume'?originalButton:(this.buttonBounceBN?.pose(originalButton,originalButton.text,originalButton.id==='superChallenge'&&this.state!=='start')||originalButton);const on=b.id==='resume'||b.id==='showFps'&&wxRuntime?.hudPreferences?.value.fps!==false||b.id==='showNetwork'&&wxRuntime?.hudPreferences?.value.network!==false||b.id==='soundToggle'&&gameSound.enabled||b.id==='orientationPortrait'&&this.gameOrientation415==='portrait'||b.id==='orientationLandscape'&&this.gameOrientation415==='landscape',color=b.id==='superChallenge'?(this.state!=='start'?'#555e65':this.superChallenge580?'#a55735':'#76533d'):b.id==='exit'?'#984740':on?'#09a650':'#284554';this.uiButton504(c,b,color);if(b.id==='volume'){const compact=b.h<36,yy=b.y+b.h-(compact?6:12),left=b.x+16,ww=b.w-32;c.save();c.lineCap='round';c.lineWidth=4;c.strokeStyle='#617978';c.beginPath();c.moveTo(left,yy);c.lineTo(left+ww,yy);c.stroke();c.strokeStyle='#19c878';c.beginPath();c.moveTo(left,yy);c.lineTo(left+ww*gameSound.volume,yy);c.stroke();c.beginPath();c.arc(left+ww*gameSound.volume,yy,compact?5:9,0,Math.PI*2);c.fillStyle='#f6df9a';c.fill();c.strokeStyle='#a48243';c.lineWidth=1.5;c.stroke();c.restore();}c.fillStyle='#fffdf2';c.font=nativeCanvasString(`bold ${b.fontSize}px sans-serif`);c.textAlign='center';c.textBaseline='middle';drawDisplayText(c,b.text,b.x+b.w/2,b.y+b.h/2-(b.id==='volume'?6:0),b.w-12);this.drawPressedButton(b);}
+ c.fillStyle='#e8c47a';c.font='12px sans-serif';drawDisplayText(c,this.audioSettingsOpen?(this.controlSettingsNotice||'声音、音量与方向分别设置'):(this.saveNotice||'退出前请保存进度'),x+w/2,bottom+24,w-24);}c.restore();}
+ drawStartAtlasPiece459([x,y,w,h],dest){
+  // The packaged JPEG starts at original scanline 1296. Browser art uses the full sheet.
+@@ -5195,10 +5196,10 @@ lines=lines.filter(Boolean);if(lines.length>2)lines=[lines[0],lines.slice(1).joi
+ const{lines,tw}=this.toastLayout618;const tx=areaX;const lineStep=(this.goldShortageGuideBN?.ownsToast(raw)||this.resourceCapPreview?.ownsToast?.(raw))?18:14;const th=lines.length*lineStep+8,ty=top.bottom+5;this.toastRect={x:tx,y:ty,w:tw,h:th,lines:[...lines]};if(this.toast.wallTargetBN){this.toastRect.target=this.toast.wallTargetBN;this.toastRect.toast=this.toast;}if((this.goldShortageGuideBN?.ownsToast(raw)||this.resourceCapPreview?.ownsToast?.(raw))){/* drawn above panels by guide */}else if(criticalWall){ctx.fillStyle='rgba(77,10,16,.94)';drawRoundRect(ctx,tx,ty,tw,th,8);ctx.fill();ctx.strokeStyle='#FF8A80';ctx.lineWidth=2;ctx.stroke();ctx.fillStyle='#FF5252';ctx.fillRect(tx+6,ty+7,4,th-14);lines.forEach((s,i)=>{ctx.fillStyle=i===0?'#FFE0B2':'#FFFFFF';drawDisplayText(ctx,s,tx+tw/2+3,ty+14+i*lineStep,tw-22);});}else{const guideDesign=(this.goldShortageGuideBN?.ownsToast(raw)||this.resourceCapPreview?.ownsToast?.(raw));ctx.fillStyle=guideDesign?'rgba(17,39,31,.94)':'rgba(17,39,31,.90)';drawRoundRect(ctx,tx,ty,tw,th,6);ctx.fill();if(guideDesign){ctx.strokeStyle='#F5CB58';ctx.lineWidth=2;ctx.stroke();}ctx.fillStyle=guideDesign?'#FFD64A':'#FFF';lines.forEach((s,i)=>drawDisplayText(ctx,s,tx+tw/2,ty+(guideDesign?17:14)+i*lineStep,tw-12));}
+ ctx.restore();}else{this.toastRect=null;this.toastLayout618=null;}
+ const joy=this.getJoystickRect();if(joy&&!this.player.dead){const st=this.stickVector();ctx.beginPath();ctx.arc(joy.x,joy.y,joy.r,0,Math.PI*2);ctx.fillStyle='rgba(25,56,45,.38)';ctx.fill();ctx.lineWidth=2;ctx.strokeStyle='#ba9b60';ctx.stroke();const kx=joy.x+(st?st.dx*joy.r:0);const ky=joy.y+(st?st.dy*joy.r:0);ctx.beginPath();ctx.arc(kx,ky,joy.r*0.42,0,Math.PI*2);ctx.fillStyle='#284554';ctx.fill();ctx.lineWidth=2;ctx.strokeStyle='#d8bd77';ctx.stroke();ctx.lineWidth=1;}
+-if(this.state==='prep'){ctx.fillStyle='rgba(129, 212, 250, 0.15)';ctx.fillRect(0,0,cw,ch);}}
++if(this.state==='prep')tintBN(ctx,'rgba(129, 212, 250, 0.15)',cw,ch);}
+ buildCatalogStats622(type){if(type==='antiAirTowerBN'||type==='netTowerBN'){const s=window.batAirDefenseBN?.spec(type==='antiAirTowerBN'?'antiAir':'net',1);return {attack:s?.damage??0,armor:0,hp:s?.hp??0};}const cache=this.catalogStats622||(this.catalogStats622={});if(!cache[type]){const b=new Building(0,0,type,1);cache[type]={attack:ATTACK_TOWER_TYPES.has(type)?b.damage:null,armor:b.armor,hp:b.maxHp};}
+ return cache[type];}
+-drawBuildMenu(){if(!this.buildMenu) return;if(this.state!=='prep'&&this.state!=='hunt') return;const ctx=this.ctx;const L=this.getBuildMenuLayout();const maxHouseLv=this.getMaxHouseLevel();ctx.fillStyle='rgba(4,15,10,.45)';ctx.fillRect(0,0,viewportWidth,viewportHeight);ctx.fillStyle='rgba(38, 50, 56, 0.85)';this.uiFrame504(ctx,L.x,L.y,L.w,L.h);const headerBottom=L.listRect?.y||L.pageTabs[0]?.y+L.pageTabs[0]?.h||L.y+42;this.uiRule504(ctx,L.x+12,headerBottom-3,L.w-24);ctx.strokeStyle='#c6a45e';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(L.x+1,L.y);ctx.lineTo(L.x+1,L.y+L.h);ctx.stroke();ctx.textAlign='left';ctx.fillStyle='#FFF';ctx.font='bold 14px sans-serif';drawDisplayText(ctx,this.buildMenuPage===3?'已建建筑':'建筑目录',L.x+10,L.y+20);ctx.fillStyle='#90A4AE';ctx.font='11px sans-serif';drawDisplayText(ctx,`木${Math.floor(this.player.wood)} 金${Math.floor(this.player.gold)}`,L.x+10,L.y+34);for(const originalTab of L.pageTabs){const tab=this.buttonBounceBN?.pose({...originalTab,id:'catalog-tab:'+originalTab.page},originalTab.name)||originalTab,ts=tab.w/originalTab.w;ctx.fillStyle=nativeKey(tab.page===this.buildMenuPage?'#09a650':'#284554');drawRoundRect(ctx,tab.x,tab.y,tab.w,tab.h,5);ctx.fill();ctx.strokeStyle=tab.page===this.buildMenuPage?'rgba(255,255,255,.78)':'rgba(255,255,255,.42)';ctx.lineWidth=1.5;ctx.stroke();ctx.textAlign='center';ctx.fillStyle='#FFF';ctx.font=`bold ${11*ts}px sans-serif`;drawDisplayText(ctx,tab.name,tab.x+tab.w/2,tab.y+tab.h/2+2*ts);}
++drawBuildMenu(){if(!this.buildMenu) return;if(this.state!=='prep'&&this.state!=='hunt') return;const ctx=this.ctx;const L=this.getBuildMenuLayout();const maxHouseLv=this.getMaxHouseLevel();tintBN(ctx,'rgba(4,15,10,.45)',viewportWidth,viewportHeight);ctx.fillStyle='rgba(38, 50, 56, 0.85)';this.uiFrame504(ctx,L.x,L.y,L.w,L.h);const headerBottom=L.listRect?.y||L.pageTabs[0]?.y+L.pageTabs[0]?.h||L.y+42;this.uiRule504(ctx,L.x+12,headerBottom-3,L.w-24);ctx.strokeStyle='#c6a45e';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(L.x+1,L.y);ctx.lineTo(L.x+1,L.y+L.h);ctx.stroke();ctx.textAlign='left';ctx.fillStyle='#FFF';ctx.font='bold 14px sans-serif';drawDisplayText(ctx,this.buildMenuPage===3?'已建建筑':'建筑目录',L.x+10,L.y+20);ctx.fillStyle='#90A4AE';ctx.font='11px sans-serif';drawDisplayText(ctx,`木${Math.floor(this.player.wood)} 金${Math.floor(this.player.gold)}`,L.x+10,L.y+34);for(const originalTab of L.pageTabs){const tab=this.buttonBounceBN?.pose({...originalTab,id:'catalog-tab:'+originalTab.page},originalTab.name)||originalTab,ts=tab.w/originalTab.w;ctx.fillStyle=nativeKey(tab.page===this.buildMenuPage?'#09a650':'#284554');drawRoundRect(ctx,tab.x,tab.y,tab.w,tab.h,5);ctx.fill();ctx.strokeStyle=tab.page===this.buildMenuPage?'rgba(255,255,255,.78)':'rgba(255,255,255,.42)';ctx.lineWidth=1.5;ctx.stroke();ctx.textAlign='center';ctx.fillStyle='#FFF';ctx.font=`bold ${11*ts}px sans-serif`;drawDisplayText(ctx,tab.name,tab.x+tab.w/2,tab.y+tab.h/2+2*ts);}
+ ctx.strokeStyle='rgba(255,255,255,.28)';ctx.lineWidth=1;for(const sy of[L.pageTabs[0]?.y-4,L.listRect?.y])if(Number.isFinite(sy)){ctx.beginPath();ctx.moveTo(L.x+8,sy);ctx.lineTo(L.x+L.w-8,sy);ctx.stroke();}
+ this.drawClose515(ctx,L.closeBtn);if(this.buildMenuPage===3){this.drawClose515(ctx,L.closeBtn);this.drawBuiltMenu(L);return;}
+ this.drawPanelButton(L.builtBtn,'已建建筑','#5C6BC0',13);const clipInset=L.scrollable===false?0:10;ctx.save();ctx.beginPath();ctx.rect(L.listRect.x+clipInset,L.listRect.y,L.listRect.w-clipInset,L.listRect.h);ctx.clip();for(const row of L.rows){const e=row.entry;let r=row.rect;if(r.y+r.h<L.listRect.y||r.y>L.listRect.y+L.listRect.h)continue;const unlocked=this.isBuildUnlocked(e,maxHouseLv);const affordable=this.player.wood>=e.wood&&this.player.gold>=e.gold;const usable=unlocked&&affordable;r=(this.buttonBounceBN?.pose({...r,id:'catalog-row:'+e.type},e.name,!usable,{x:L.listRect.x+clipInset,y:L.listRect.y,w:L.listRect.w-clipInset,h:L.listRect.h})||r);const rs=r.w/row.rect.w,font=f=>f.replace(/([0-9.]+)px/,(_,n)=>(Number(n)*rs)+'px');ctx.fillStyle=nativeKey(usable?'#284554':'#4c6058');drawRoundRect(ctx,r.x,r.y,r.w,r.h,7);ctx.fill();ctx.fillStyle=nativeKey(this.buildingInterfaceFill(usable?e.color:'#546E7A'));drawRoundRect(ctx,r.x+5*rs,r.y+6*rs,6,r.h-12*rs,3);ctx.fill();ctx.textAlign='left';ctx.fillStyle=nativeKey(usable?'#FFF':'#90A4AE');ctx.font=nativeKey(font(L.fontName));const thumbW=Math.min(64*rs,r.w*.24),thumbX=r.x+r.w-thumbW-8*rs,textW=r.w-L.nameDx*rs-thumbW-18*rs;ctx.save();if(!usable)ctx.globalAlpha*=.55;if(e.batCandidate){window.batTowerVisualBN?.iconFit?.(ctx,{airDefenseKindBN:e.type==='antiAirTowerBN'?'antiAir':'net',level:1},{x:thumbX,y:r.y+12*rs,width:thumbW,height:58*rs});}else window.woodlandArt?.catalogThumbnailBN?.(ctx,e.type,thumbX,r.y+12*rs,thumbW,58*rs);ctx.restore();drawDisplayText(ctx,e.name,r.x+L.nameDx*rs,r.y+L.nameDy*rs,textW);ctx.font=nativeKey(font(L.fontCost));ctx.fillStyle=nativeKey(!unlocked?'#FF8A65':affordable?'#FFF176':'#EF9A9A');if(L.compact){ctx.textAlign='right';drawDisplayText(ctx,`木${e.wood} 金${e.gold}`,r.x+r.w-(unlocked?8:22),r.y+L.costDy*rs);} else{drawDisplayText(ctx,`木${e.wood} 金${e.gold}`,r.x+L.nameDx*rs,r.y+L.costDy*rs,textW);}
+@@ -5220,7 +5221,7 @@ handleDemonPanelTap(x,y){const p=this.demonPanel,L=this.demonPanelLayout();if(!p
+ if(hit(L.equipment)||hit(L.skills)){p.tab=hit(L.skills)?'skills':'equipment';p.page=0;return;}
+ const last=Math.max(0,Math.ceil(this.demonInfoRows().length/L.capacity)-1);p.page=clamp(p.page+(hit(L.next)?1:hit(L.prev)?-1:0),0,last);}
+ drawDemonPanel(){if(!this.demonPanel)return;if(!this.demonInspectable()){this.closeDemonPanel();return;}
+-const c=this.ctx,t=this.troll,L=this.demonPanelLayout(),p=this.demonPanel,rows=this.demonInfoRows();const pages=Math.max(1,Math.ceil(rows.length/L.capacity));p.page=clamp(p.page,0,pages-1);c.save();c.fillStyle='rgba(0,0,0,.5)';c.fillRect(0,0,viewportWidth,viewportHeight);c.fillStyle='#243B33';this.uiFrame504(c,L.x,L.y,L.w,L.h);c.strokeStyle='#D8B75D';c.lineWidth=1.5;c.stroke();c.textAlign='center';c.fillStyle='#FFE5A1';c.font='bold 17px sans-serif';drawDisplayText(c,`${t.dragonEvolved?'烈焰恶龙':t.evolved?'进化恶魔':'恶魔'} Lv${t.level} · 已暂停`,L.x+L.w/2,L.y+38,L.w-20);c.font='11px sans-serif';c.fillStyle='#E3EEE7';drawDisplayText(c,t.dead?'已击败 · 等待重生':`生命 ${Math.ceil(Math.max(0,t.hp))}/${Math.ceil(t.maxHp)} · 魔力 ${Math.floor(t.mana)}/${t.maxMana}`,L.x+L.w/2,L.y+56,L.w-20);this.drawPanelButton(L.equipment,'装备',p.tab==='equipment'?'#826B31':'#40594D',12);this.drawPanelButton(L.skills,'技能',p.tab==='skills'?'#826B31':'#40594D',12);rows.slice(p.page*L.capacity,(p.page+1)*L.capacity).forEach((r,i)=>{const rowStep=Math.min(76,Math.max(46,(L.prev.y-L.rowY-10)/Math.max(1,Math.min(L.capacity,rows.length-p.page*L.capacity))));const y=L.rowY+i*rowStep;c.fillStyle='rgba(255,255,255,.045)';drawRoundRect(c,L.x+10,y,L.w-20,rowStep-5,6);c.fill();c.textAlign='left';c.font='bold 12px sans-serif';c.fillStyle='#FFFFFF';drawDisplayText(c,r.title,L.x+17,y+17,L.w-115);c.textAlign='right';c.font='11px sans-serif';c.fillStyle='#EACB7F';drawDisplayText(c,r.status,L.x+L.w-17,y+17,85);c.textAlign='left';c.font='11px sans-serif';c.fillStyle='#BCD2C5';drawDisplayText(c,r.detail,L.x+17,y+33,L.w-34);});if(pages>1){this.drawPanelButton(L.prev,'上一页',p.page?'#456C55':'#34483D',12);this.drawPanelButton(L.next,'下一页',p.page<pages-1?'#456C55':'#34483D',12);}
++const c=this.ctx,t=this.troll,L=this.demonPanelLayout(),p=this.demonPanel,rows=this.demonInfoRows();const pages=Math.max(1,Math.ceil(rows.length/L.capacity));p.page=clamp(p.page,0,pages-1);c.save();tintBN(c,'rgba(0,0,0,.5)',viewportWidth,viewportHeight);c.fillStyle='#243B33';this.uiFrame504(c,L.x,L.y,L.w,L.h);c.strokeStyle='#D8B75D';c.lineWidth=1.5;c.stroke();c.textAlign='center';c.fillStyle='#FFE5A1';c.font='bold 17px sans-serif';drawDisplayText(c,`${t.dragonEvolved?'烈焰恶龙':t.evolved?'进化恶魔':'恶魔'} Lv${t.level} · 已暂停`,L.x+L.w/2,L.y+38,L.w-20);c.font='11px sans-serif';c.fillStyle='#E3EEE7';drawDisplayText(c,t.dead?'已击败 · 等待重生':`生命 ${Math.ceil(Math.max(0,t.hp))}/${Math.ceil(t.maxHp)} · 魔力 ${Math.floor(t.mana)}/${t.maxMana}`,L.x+L.w/2,L.y+56,L.w-20);this.drawPanelButton(L.equipment,'装备',p.tab==='equipment'?'#826B31':'#40594D',12);this.drawPanelButton(L.skills,'技能',p.tab==='skills'?'#826B31':'#40594D',12);rows.slice(p.page*L.capacity,(p.page+1)*L.capacity).forEach((r,i)=>{const rowStep=Math.min(76,Math.max(46,(L.prev.y-L.rowY-10)/Math.max(1,Math.min(L.capacity,rows.length-p.page*L.capacity))));const y=L.rowY+i*rowStep;c.fillStyle='rgba(255,255,255,.045)';drawRoundRect(c,L.x+10,y,L.w-20,rowStep-5,6);c.fill();c.textAlign='left';c.font='bold 12px sans-serif';c.fillStyle='#FFFFFF';drawDisplayText(c,r.title,L.x+17,y+17,L.w-115);c.textAlign='right';c.font='11px sans-serif';c.fillStyle='#EACB7F';drawDisplayText(c,r.status,L.x+L.w-17,y+17,85);c.textAlign='left';c.font='11px sans-serif';c.fillStyle='#BCD2C5';drawDisplayText(c,r.detail,L.x+17,y+33,L.w-34);});if(pages>1){this.drawPanelButton(L.prev,'上一页',p.page?'#456C55':'#34483D',12);this.drawPanelButton(L.next,'下一页',p.page<pages-1?'#456C55':'#34483D',12);}
+ c.textAlign='center';c.fillStyle='#AFC4B8';c.font='12px sans-serif';drawDisplayText(c,`${p.page+1} / ${pages}`,L.x+L.w/2,L.prev.y+21);this.drawPanelButton(L.close,'返回菜单','#456C55',12);c.restore();}
+ allyDataSnapshot(owner){const num=n=>Math.floor(Math.max(0,Number(n)||0)),owned=this.allyBuildings(owner);const home=owned.find(b=>b.type==='house'),mines=owned.filter(b=>b.type==='goldMine');const vehicles=this.tanks.filter(t=>!t.dead&&t.ownerSlot===owner.slot);const count=type=>owned.filter(b=>b.type===type);const levels=type=>{const rows=count(type);return rows.length?`${rows.length}座 · Lv${Math.min(...rows.map(b=>num(b.level)))}～${Math.max(...rows.map(b=>num(b.level)))}`:'未建造';};const profile={allround:'全面发展',fortress:'防御优先',technology:'科技优先',balanced:'均衡发展'}[nativeKey(owner.developmentProfile)]||'自主发展';const status=owner.defected?'已叛变':owner.dead?'倒地待救':owner.evacuateTarget?'正在撤退':!home?'基地已毁':'正常发展';const rate=mines.reduce((n,b)=>n+(b.goldInterval>0?b.goldOutput*60000/b.goldInterval:0),0)*this.allyMineMultiplier(owner);const task=owner.task,actions={wood:'采集木头',gold:'采集金币',build:'建造',upgrade:'升级',research:'坦克研究',robotResearch:'机器人研究',train:'训练工人',manufacture:'制造坦克',robotConvert:'改造机器人',rescue:'营救队友'};const activity=owner.defected?'已叛变':owner.dead?'等待营救':owner.drivingTank?'驾驶载具':owner.evacuateTarget?'撤退转移':task?(actions[nativeKey(task.type)]||'执行任务')+(['build','upgrade'].includes(task.type)?' '+this.buildingName(task.buildType||task.target?.type):''):'等待下一项任务';const tank=owner.tankTech||{},robot=owner.robotTech||{},modules=owner.tankModules||{};return{slot:owner.slot,markColor:owner.markColor||ALLY_MARK_COLORS[owner.slot]||'#405D4D',profile,status,rows:{economy:[['基地 / 状态',`${home?'Lv'+num(home.level):'无基地'} · ${status}`],['木头',`${num(owner.wood)} / ${num(owner.maxWood)}`],['金币',`${num(owner.gold)} / ${num(owner.maxGold)}`],['精灵携带',`木${num(owner.carryWood)} · 金${num(owner.carryGold)}`],['伐木工 / 人口',`${this.allyLumberjackCount(owner)}人 · ${this.allyPeasantCount(owner)}/${this.allyPeasantCap(owner)}`],['工人住房',levels('houseForPeasants')],['金矿厂',levels('goldMine')],['理论产金',`${num(rate)}金/分钟`],['交易所',levels('exchange')],['当前行动',activity],['筹备资源',owner.aiResourceGoal?`木${num(owner.aiResourceGoal.wood)} · 金${num(owner.aiResourceGoal.gold)}`:'暂无等待目标']],defense:[['建筑总数',`${owned.length}座`],['攻击塔合计',`${owned.filter(b=>ATTACK_TOWER_TYPES.has(b.type)).length}座`],...['wall','tower','iceTower','manaTower','watchtower','altar','repairShop'].map(type=>[this.buildingName(type),levels(type)]),['受损建筑',`${owned.filter(b=>b.hp<b.maxHp).length}座`]],technology:[['现役坦克 / 机器人',`${vehicles.filter(t=>!t.isRobot).length} / ${vehicles.filter(t=>t.isRobot).length}`],...['tankFactory','tankLab','robotFactory','robotLab'].map(type=>[this.buildingName(type),levels(type)]),['坦克火炮 / 护甲',`Lv${num(tank.damage)} / Lv${num(tank.armor)}`],['坦克攻速 / 移速',`Lv${num(tank.attackSpeed)} / Lv${num(tank.speed)}`],['坦克冰弹 / 无人机',`${modules.slowCannon?'已解锁':'未解锁'} / ${modules.droneBay?'已解锁':'未解锁'}`],['机器人激光 / 护甲',`Lv${num(robot.laser)} / Lv${num(robot.armor)}`],['小机器人 / 移速',`Lv${num(robot.minion)} / Lv${num(robot.speed)}`],['攻击减甲 / 护塔光环',`Lv${num(robot.shred)} / Lv${num(robot.guard)}`]]}};}
+ openAllyDataPanel(){if(!['prep','hunt'].includes(this.state))return;if(!this.sessionMenuOpen)this.releasePauseBackdrop627();this.sessionMenuOpen=true;const data=this.allies.map(a=>this.allyDataSnapshot(a));this.allyDataPanel={slot:data[0]?.slot??0,tab:'economy',page:0,data};this.demonPanel=null;this.selectedBuilding=null;this.buildMenu=false;this.placement=null;this.relicPanel=false;this.sellConfirmation=null;input.active=false;input.stick.active=false;input.stick.dx=input.stick.dy=0;input.panning=false;input.pinch.active=false;this.loopClock=null;this.simulationDebt=0;this.nextRenderTime=null;this.renderPrevious=[];this.wxUiDirty=true;gameSound.stop(true);wxRuntime?.wake();}
+@@ -5231,19 +5232,19 @@ handleAllyDataTap(x,y){const p=this.allyDataPanel;if(!p)return;const L=this.ally
+ const slot=L.slots.find(hit),tab=L.tabs.find(hit);if(slot){if(p.data.some(a=>a.slot===slot.slot)){p.slot=slot.slot;p.page=0;}return;}
+ if(tab){p.tab=tab.tab;p.page=0;return;}
+ const rows=p.data.find(a=>a.slot===p.slot)?.rows[nativeKey(p.tab)]||[];p.page=clamp(p.page+(hit(L.next)?1:hit(L.prev)?-1:0),0,Math.max(0,Math.ceil(rows.length/L.capacity)-1));}
+-drawAllyDataPanel(){const p=this.allyDataPanel;if(!p)return;const L=this.allyDataLayout(),a=p.data.find(a=>a.slot===p.slot),rows=a?.rows[nativeKey(p.tab)]||[],pages=Math.max(1,Math.ceil(rows.length/L.capacity));p.page=clamp(p.page,0,pages-1);const c=this.ctx;c.save();c.fillStyle='rgba(0,0,0,.55)';c.fillRect(0,0,viewportWidth,viewportHeight);c.fillStyle='#203B31';this.uiFrame504(c,L.x,L.y,L.w,L.h);c.strokeStyle='#8BC49A';c.lineWidth=1.5;c.stroke();c.textAlign='center';c.font='bold 16px sans-serif';c.fillStyle='#EEF4DD';drawDisplayText(c,'电脑队友数据 · 已暂停',L.x+L.w/2,L.y+38,L.w-20);for(const b of L.slots)this.drawAllyDataSlot(b);c.textAlign='center';c.font='12px sans-serif';c.fillStyle='#C5DCCB';drawDisplayText(c,a?`${this.networkOwnerLabel627?this.networkOwnerLabel627(undefined,a.ownerId):`${a.slot+1}号`} · ${a.profile} · ${a.status}`:'本局没有电脑队友',L.x+L.w/2,L.y+116,L.w-20);for(const b of L.tabs)this.drawPanelButton(b,{economy:'经济',defense:'防御',technology:'科技'}[nativeKey(b.tab)],b.tab===p.tab?'#397E90':'#405D4D',12);rows.slice(p.page*L.capacity,(p.page+1)*L.capacity).forEach(([label,value],i)=>{const rowStep=Math.min(56,Math.max(34,(L.prev.y-L.rowY-10)/Math.max(1,Math.min(L.capacity,rows.length-p.page*L.capacity))));const y=L.rowY+i*rowStep;c.fillStyle='rgba(255,255,255,.04)';drawRoundRect(c,L.x+10,y,L.w-20,rowStep-4,4);c.fill();c.font='11px sans-serif';c.textAlign='left';c.fillStyle='#BED0C4';drawDisplayText(c,label,L.x+16,y+20,112);c.textAlign='right';c.fillStyle='#F3E2A4';drawDisplayText(c,value,L.x+L.w-16,y+20,L.w-150);});if(pages>1){this.drawPanelButton(L.prev,'上一页',p.page?'#456C55':'#34483D',11);this.drawPanelButton(L.next,'下一页',p.page<pages-1?'#456C55':'#34483D',11);}
++drawAllyDataPanel(){const p=this.allyDataPanel;if(!p)return;const L=this.allyDataLayout(),a=p.data.find(a=>a.slot===p.slot),rows=a?.rows[nativeKey(p.tab)]||[],pages=Math.max(1,Math.ceil(rows.length/L.capacity));p.page=clamp(p.page,0,pages-1);const c=this.ctx;c.save();tintBN(c,'rgba(0,0,0,.55)',viewportWidth,viewportHeight);c.fillStyle='#203B31';this.uiFrame504(c,L.x,L.y,L.w,L.h);c.strokeStyle='#8BC49A';c.lineWidth=1.5;c.stroke();c.textAlign='center';c.font='bold 16px sans-serif';c.fillStyle='#EEF4DD';drawDisplayText(c,'电脑队友数据 · 已暂停',L.x+L.w/2,L.y+38,L.w-20);for(const b of L.slots)this.drawAllyDataSlot(b);c.textAlign='center';c.font='12px sans-serif';c.fillStyle='#C5DCCB';drawDisplayText(c,a?`${this.networkOwnerLabel627?this.networkOwnerLabel627(undefined,a.ownerId):`${a.slot+1}号`} · ${a.profile} · ${a.status}`:'本局没有电脑队友',L.x+L.w/2,L.y+116,L.w-20);for(const b of L.tabs)this.drawPanelButton(b,{economy:'经济',defense:'防御',technology:'科技'}[nativeKey(b.tab)],b.tab===p.tab?'#397E90':'#405D4D',12);rows.slice(p.page*L.capacity,(p.page+1)*L.capacity).forEach(([label,value],i)=>{const rowStep=Math.min(56,Math.max(34,(L.prev.y-L.rowY-10)/Math.max(1,Math.min(L.capacity,rows.length-p.page*L.capacity))));const y=L.rowY+i*rowStep;c.fillStyle='rgba(255,255,255,.04)';drawRoundRect(c,L.x+10,y,L.w-20,rowStep-4,4);c.fill();c.font='11px sans-serif';c.textAlign='left';c.fillStyle='#BED0C4';drawDisplayText(c,label,L.x+16,y+20,112);c.textAlign='right';c.fillStyle='#F3E2A4';drawDisplayText(c,value,L.x+L.w-16,y+20,L.w-150);});if(pages>1){this.drawPanelButton(L.prev,'上一页',p.page?'#456C55':'#34483D',11);this.drawPanelButton(L.next,'下一页',p.page<pages-1?'#456C55':'#34483D',11);}
+ c.textAlign='center';c.font='11px sans-serif';c.fillStyle='#AFC4B8';drawDisplayText(c,`${p.page+1} / ${pages}`,L.x+L.w/2,L.prev.y+18);this.drawPanelButton(L.close,'返回菜单','#456C55',12);c.restore();}
+ drawAllyDataSlot(b){const p=this.allyDataPanel,a=p?.data.find(v=>v.slot===b.slot),selected=!!a&&p.slot===b.slot;const c=this.ctx,color=a?.markColor||'#2D4138';const rgb=/^#[0-9a-f]{6}$/i.test(color)?parseInt(color.slice(1),16):0;const linear=n=>{const v=n/255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};const luminance=.2126*linear(rgb>>16)+.7152*linear((rgb>>8)&255)+.0722*linear(rgb&255);c.save();c.fillStyle=nativeKey(color);drawRoundRect(c,b.x,b.y,b.w,b.h,7);c.fill();c.strokeStyle=nativeKey(selected?'#FFFFFF':'rgba(255,255,255,.35)');c.lineWidth=selected?2.5:1;c.stroke();if(selected){c.strokeStyle='#17281E';c.lineWidth=1;drawRoundRect(c,b.x+3,b.y+3,b.w-6,b.h-6,4);c.stroke();}
+ c.textAlign='center';c.font='bold 12px sans-serif';c.fillStyle=nativeKey(a?(luminance>.179?'#000000':'#FFFFFF'):'#ACB9B1');if(selected){c.strokeStyle=nativeKey(c.fillStyle);c.lineWidth=1.8;c.beginPath();c.moveTo(b.x+9,b.y+11);c.lineTo(b.x+12,b.y+15);c.lineTo(b.x+19,b.y+7);c.stroke();}
+ drawDisplayText(c,a?(this.networkOwnerLabel627?this.networkOwnerLabel627(undefined,a.ownerId):`${b.slot+1}号`):'空位',b.x+b.w/2+(selected?2:0),b.y+b.h/2+4,b.w-24);c.restore();}
+ allyEconomyInfo(b){const owner=this.allies.find(a=>a.slot===b.ownerSlot);if(!owner)return null;const now=this.supportTime||0,cached=this.allyEconomyCache;if(cached?.base===b&&cached.owner===owner&&now>=cached.time&&now-cached.time<250)return cached.info;const buildings=this.allyBuildings(owner),mines=buildings.filter(v=>v.type==='goldMine'&&v.hp>0);const exchanges=buildings.filter(v=>v.type==='exchange');const rate=mines.reduce((sum,m)=>sum+m.goldOutput*1000/m.goldInterval,0)
+ *this.allyMineMultiplier(owner);const num=n=>Math.floor(Math.max(0,Number(n)||0));const profile={allround:'全面发展',fortress:'防御优先',technology:'科技优先',balanced:'均衡发展'}[nativeKey(owner.developmentProfile)]||'自主发展';const info={title:`${this.networkOwnerLabel627?this.networkOwnerLabel627(owner.slot):`${owner.slot+1}号队友`} · 经济信息`,subtitle:`基地 Lv${b.level} · ${owner.dead?'倒地待救':owner.evacuateTarget?'正在撤退':'正常发展'}`,rows:[['木头',`${num(owner.wood)} / ${num(owner.maxWood)}`],['金币',`${num(owner.gold)} / ${num(owner.maxGold)}`],['精灵携带',`木${num(owner.carryWood)}  金${num(owner.carryGold)}`],['伐木工 / 总人口',`${this.allyLumberjackCount(owner)}人 · ${this.allyPeasantCount(owner)}/${this.allyPeasantCap(owner)}`],['金矿厂（理论产金）',`${mines.length}座 · ${Math.trunc(rate*60)}金/分钟`],['交易所',exchanges.length?`${exchanges.length}座 · 最高Lv${Math.max(...exchanges.map(v=>v.level))}`:'尚未建造'],['发展方向',profile],['筹备目标成本',owner.aiResourceGoal?`木${num(owner.aiResourceGoal.wood)}  金${num(owner.aiResourceGoal.gold)}`:'暂无资源等待目标']]};this.allyEconomyCache={base:b,owner,time:now,info};return info;}
+-drawAllyEconomyPanel(b){const info=this.allyEconomyInfo(b);if(!info)return;const c=this.ctx,L=this.getUpgradePanelLayout();if(L.landscape396){c.save();c.fillStyle='rgba(0,0,0,.45)';c.fillRect(0,0,viewportWidth,viewportHeight);c.fillStyle='rgba(30,48,40,.96)';this.uiFrame504(c,L.x,L.y,L.w,L.h);c.textAlign='left';c.fillStyle='#fff';c.font='bold 19px sans-serif';drawDisplayText(c,info.title,L.x+14,L.y+27);c.font='12px sans-serif';c.fillStyle='#B8C9BF';drawDisplayText(c,info.subtitle,L.x+14,L.y+48);const cw=(L.w-42)/2;info.rows.forEach(([label,value],i)=>{const x=L.x+14+(i%2)*(cw+14),y=L.y+70+Math.floor(i/2)*34;c.textAlign='left';c.font='11px sans-serif';c.fillStyle='#B8C9BF';drawDisplayText(c,label,x,y,cw);c.font='14px sans-serif';c.fillStyle='#fff';drawDisplayText(c,value,x,y+16,cw);});c.font='11px sans-serif';c.fillStyle='#9DB5A6';drawDisplayText(c,'资源归队友独立使用',L.x+14,L.y+L.h-28);this.drawPanelButton(L.closeBtn,'关闭','#456C55');c.restore();return;}
+-c.save();c.fillStyle='rgba(0,0,0,.45)';c.fillRect(0,0,viewportWidth,viewportHeight);c.fillStyle='rgba(30,48,40,.96)';this.uiFrame504(c,L.x,L.y,L.w,L.h);c.strokeStyle='#81C784';c.lineWidth=2;c.stroke();c.textAlign='center';c.font='bold 19px sans-serif';c.fillStyle='#FFFFFF';drawDisplayText(c,info.title,L.x+L.w/2,L.y+40,L.w-24);c.font='12px sans-serif';c.fillStyle='#B8C9BF';drawDisplayText(c,info.subtitle,L.x+L.w/2,L.y+53,L.w-24);info.rows.forEach(([label,value],i)=>{const y=L.y+83+i*26;c.font=nativeKey(i<2?'bold 15px sans-serif':'12px sans-serif');c.textAlign='left';c.fillStyle='#B8C9BF';drawDisplayText(c,label,L.x+16,y,104);c.textAlign='right';c.fillStyle=nativeKey(i===0?'#A5D6A7':i===1?'#FFE082':'#FFFFFF');drawDisplayText(c,value,L.x+L.w-16,y,L.w-140);});c.textAlign='center';c.font='11px sans-serif';c.fillStyle='#9DB5A6';drawDisplayText(c,'实时查看 · 资源归队友独立使用',L.x+L.w/2,L.y+300,L.w-24);this.drawPanelButton(L.closeBtn,'关闭','#456C55');c.restore();}
++drawAllyEconomyPanel(b){const info=this.allyEconomyInfo(b);if(!info)return;const c=this.ctx,L=this.getUpgradePanelLayout();if(L.landscape396){c.save();tintBN(c,'rgba(0,0,0,.45)',viewportWidth,viewportHeight);c.fillStyle='rgba(30,48,40,.96)';this.uiFrame504(c,L.x,L.y,L.w,L.h);c.textAlign='left';c.fillStyle='#fff';c.font='bold 19px sans-serif';drawDisplayText(c,info.title,L.x+14,L.y+27);c.font='12px sans-serif';c.fillStyle='#B8C9BF';drawDisplayText(c,info.subtitle,L.x+14,L.y+48);const cw=(L.w-42)/2;info.rows.forEach(([label,value],i)=>{const x=L.x+14+(i%2)*(cw+14),y=L.y+70+Math.floor(i/2)*34;c.textAlign='left';c.font='11px sans-serif';c.fillStyle='#B8C9BF';drawDisplayText(c,label,x,y,cw);c.font='14px sans-serif';c.fillStyle='#fff';drawDisplayText(c,value,x,y+16,cw);});c.font='11px sans-serif';c.fillStyle='#9DB5A6';drawDisplayText(c,'资源归队友独立使用',L.x+14,L.y+L.h-28);this.drawPanelButton(L.closeBtn,'关闭','#456C55');c.restore();return;}
++c.save();tintBN(c,'rgba(0,0,0,.45)',viewportWidth,viewportHeight);c.fillStyle='rgba(30,48,40,.96)';this.uiFrame504(c,L.x,L.y,L.w,L.h);c.strokeStyle='#81C784';c.lineWidth=2;c.stroke();c.textAlign='center';c.font='bold 19px sans-serif';c.fillStyle='#FFFFFF';drawDisplayText(c,info.title,L.x+L.w/2,L.y+40,L.w-24);c.font='12px sans-serif';c.fillStyle='#B8C9BF';drawDisplayText(c,info.subtitle,L.x+L.w/2,L.y+53,L.w-24);info.rows.forEach(([label,value],i)=>{const y=L.y+83+i*26;c.font=nativeKey(i<2?'bold 15px sans-serif':'12px sans-serif');c.textAlign='left';c.fillStyle='#B8C9BF';drawDisplayText(c,label,L.x+16,y,104);c.textAlign='right';c.fillStyle=nativeKey(i===0?'#A5D6A7':i===1?'#FFE082':'#FFFFFF');drawDisplayText(c,value,L.x+L.w-16,y,L.w-140);});c.textAlign='center';c.font='11px sans-serif';c.fillStyle='#9DB5A6';drawDisplayText(c,'实时查看 · 资源归队友独立使用',L.x+L.w/2,L.y+300,L.w-24);this.drawPanelButton(L.closeBtn,'关闭','#456C55');c.restore();}
+ drawUpgradePanel(){const b=this.selectedBuilding;if(!b||b.dead){this.upgradePanelAnchor395=null;this.upgradePanelLayoutCache395=null;this.upgradeLandscapeCache396=null;this.upgradeInfoBuilding396=null;return;}
+ if(this.state!=='prep'&&this.state!=='hunt') return;if(this.rangeInspect548===b){this.drawTowerRangeBar548();return;}
+ if(b.ownerSlot!=null){if(b.type==='house')this.drawAllyEconomyPanel(b);return;}
+-const ctx=this.ctx;const cw=viewportWidth;const ch=viewportHeight;const L=this.getUpgradePanelLayout();if(!this.guideSuppressUpgradeDimBN){ctx.fillStyle='rgba(0,0,0,0.18)';ctx.fillRect(0,0,cw,ch);}ctx.fillStyle='rgba(38, 50, 56, 0.85)';this.uiFrame504(ctx,L.x,L.y,L.w,L.h);ctx.strokeStyle='#81C784';ctx.lineWidth=2;ctx.stroke();let upgradeBlockReason=L.compact395?L.upgradeBlock395:this.buildingUpgradeBlockReason(b,b.ownerSlot==null?null:b.ownerSlot);const quotedCost=L.compact395?L.upgradeCost395:!upgradeBlockReason?b.upgradeCost():null;const cost=this.validUpgradeCostR12(quotedCost)?quotedCost:null;if(!upgradeBlockReason&&!cost)upgradeBlockReason='暂时无法升级';const canUp=!upgradeBlockReason;let affordable=!!L.compact395&&!L.research396&&!!cost&&this.player.wood>=cost.wood&&this.player.gold>=cost.gold;if(L.compact395){for(const line of L.content395){ctx.font=nativeCanvasString(line.font);ctx.fillStyle=nativeKey(line.color);ctx.textAlign=nativeKey(line.align);drawDisplayText(ctx,line.text,L.x+line.x,L.y+line.y,line.maxWidth420);}}else{ctx.textAlign='center';ctx.fillStyle='#FFF';ctx.font='bold 20px sans-serif';drawDisplayText(ctx,`${this.buildingName(b)}  Lv${b.level}`,L.x+L.w/2,L.y+42);ctx.fillStyle='#B0BEC5';ctx.font='13px sans-serif';drawDisplayText(ctx,`血量 ${Math.ceil(b.hp)}/${b.maxHp}`,L.x+L.w/2,L.y+56);if(this.player.saleReserveWood||this.player.saleReserveGold){ctx.font='11px sans-serif';ctx.fillStyle='#FFD180';drawDisplayText(ctx,`待入库退款 木${this.player.saleReserveWood||0} 金${this.player.saleReserveGold||0}`,L.x+L.w/2,L.y+70);} else if(b.type==='watchtower'||ATTACK_TOWER_TYPES.has(b.type)){const aura=b.type==='watchtower'?watchtowerBonus(b.level):b.defenseAura();ctx.font='11px sans-serif';ctx.fillStyle='#80CBC4';drawDisplayText(ctx,`哨塔：攻/射程+${aura}% 攻速+${Math.min(300,aura)}% 护甲+${aura}`,L.x+L.w/2,L.y+70,L.w-24);if(b.robotGuardLevel()){drawDisplayText(ctx,`机器人护塔：攻击+${b.robotGuardLevel()*10}% 护甲+${b.robotGuardLevel()*20}`,L.x+L.w/2,L.y+85,L.w-24);}} else if(b.type==='robotLab'){ctx.font='11px sans-serif';ctx.fillStyle='#80CBC4';drawDisplayText(ctx,`恶魔击杀${this.demonKillCount||0} · 成长${this.robotKillGrowth||0}次 · 攻/血+${(this.robotKillGrowth||0)*2}% 护甲+${(this.robotKillGrowth||0)*2}`,L.x+L.w/2,L.y+70,L.w-24);}
++const ctx=this.ctx;const cw=viewportWidth;const ch=viewportHeight;const L=this.getUpgradePanelLayout();if(!this.guideSuppressUpgradeDimBN)tintBN(ctx,'rgba(0,0,0,0.18)',cw,ch);ctx.fillStyle='rgba(38, 50, 56, 0.85)';this.uiFrame504(ctx,L.x,L.y,L.w,L.h);ctx.strokeStyle='#81C784';ctx.lineWidth=2;ctx.stroke();let upgradeBlockReason=L.compact395?L.upgradeBlock395:this.buildingUpgradeBlockReason(b,b.ownerSlot==null?null:b.ownerSlot);const quotedCost=L.compact395?L.upgradeCost395:!upgradeBlockReason?b.upgradeCost():null;const cost=this.validUpgradeCostR12(quotedCost)?quotedCost:null;if(!upgradeBlockReason&&!cost)upgradeBlockReason='暂时无法升级';const canUp=!upgradeBlockReason;let affordable=!!L.compact395&&!L.research396&&!!cost&&this.player.wood>=cost.wood&&this.player.gold>=cost.gold;if(L.compact395){for(const line of L.content395){ctx.font=nativeCanvasString(line.font);ctx.fillStyle=nativeKey(line.color);ctx.textAlign=nativeKey(line.align);drawDisplayText(ctx,line.text,L.x+line.x,L.y+line.y,line.maxWidth420);}}else{ctx.textAlign='center';ctx.fillStyle='#FFF';ctx.font='bold 20px sans-serif';drawDisplayText(ctx,`${this.buildingName(b)}  Lv${b.level}`,L.x+L.w/2,L.y+42);ctx.fillStyle='#B0BEC5';ctx.font='13px sans-serif';drawDisplayText(ctx,`血量 ${Math.ceil(b.hp)}/${b.maxHp}`,L.x+L.w/2,L.y+56);if(this.player.saleReserveWood||this.player.saleReserveGold){ctx.font='11px sans-serif';ctx.fillStyle='#FFD180';drawDisplayText(ctx,`待入库退款 木${this.player.saleReserveWood||0} 金${this.player.saleReserveGold||0}`,L.x+L.w/2,L.y+70);} else if(b.type==='watchtower'||ATTACK_TOWER_TYPES.has(b.type)){const aura=b.type==='watchtower'?watchtowerBonus(b.level):b.defenseAura();ctx.font='11px sans-serif';ctx.fillStyle='#80CBC4';drawDisplayText(ctx,`哨塔：攻/射程+${aura}% 攻速+${Math.min(300,aura)}% 护甲+${aura}`,L.x+L.w/2,L.y+70,L.w-24);if(b.robotGuardLevel()){drawDisplayText(ctx,`机器人护塔：攻击+${b.robotGuardLevel()*10}% 护甲+${b.robotGuardLevel()*20}`,L.x+L.w/2,L.y+85,L.w-24);}} else if(b.type==='robotLab'){ctx.font='11px sans-serif';ctx.fillStyle='#80CBC4';drawDisplayText(ctx,`恶魔击杀${this.demonKillCount||0} · 成长${this.robotKillGrowth||0}次 · 攻/血+${(this.robotKillGrowth||0)*2}% 护甲+${(this.robotKillGrowth||0)*2}`,L.x+L.w/2,L.y+70,L.w-24);}
+ ctx.textAlign='left';let ty=L.y+(b.robotGuardLevel()?100:84);if(b.type==='tankLab'){ctx.fillStyle='#E0E0E0';ctx.font='14px sans-serif';drawDisplayText(ctx,'坦克共享科技 · 机器人原值继承',L.x+20,ty,L.w-40);ty+=23;ctx.font='13px sans-serif';ctx.fillStyle='#A5D6A7';drawDisplayText(ctx,`护甲 Lv${this.tankTech.armor}/${TANK_TECH_MAX_LEVEL}  每次挨打少掉 ${this.tankTech.armor*TANK_TECH_ARMOR_PER_LEVEL}`,L.x+26,ty);ty+=19;drawDisplayText(ctx,`火炮 Lv${this.tankTech.damage}/${TANK_TECH_MAX_LEVEL}  攻击 +${this.tankTech.damage*TANK_TECH_DAMAGE_PER_LEVEL}`,L.x+26,ty);ty+=19;drawDisplayText(ctx,`攻速 Lv${this.tankTech.attackSpeed}/${TANK_TECH_MAX_LEVEL}  开火间隔 -${Math.round(this.tankTech.attackSpeed*TANK_TECH_ATTACK_SPEED_PER_LEVEL*100)}%`,L.x+26,ty);ty+=19;drawDisplayText(ctx,`移速 Lv${this.tankTech.speed||0}/1  速度 +${Math.round((this.tankTech.speed||0)*TANK_TECH_SPEED_PER_LEVEL*100)}%`,L.x+26,ty);ctx.font='12px sans-serif';ctx.fillStyle='#90A4AE';drawDisplayText(ctx,`现有 金${Math.floor(this.player.gold)}`,L.x+20,ty+24);drawDisplayText(ctx,'改造保留全部科技和模块，不额外放大属性',L.x+20,ty+42,L.w-40);} else if(b.type==='robotFactory'){ctx.fillStyle='#E0E0E0';ctx.font='14px sans-serif';drawDisplayText(ctx,'坦克改造成机器人：',L.x+20,ty);ty+=23;ctx.font='13px sans-serif';const totalLv=this.tankTotalTechLevel();const unlocked=this.robotUnlocked();ctx.fillStyle=nativeKey(unlocked?'#A5D6A7':'#FFCC80');drawDisplayText(ctx,`解锁：坦克科技总等级 ${totalLv}/${ROBOT_UNLOCK_TANK_LEVEL}`,L.x+26,ty);ty+=19;const ownerSlot=b.ownerSlot==null?null:b.ownerSlot;const alive=this.tanks.filter(t=>!t.dead&&t.isRobot&&(t.ownerSlot==null?null:t.ownerSlot)===ownerSlot).length;const tank=this.findRobotUpgradeTank(b,ownerSlot);ctx.fillStyle='#A5D6A7';drawDisplayText(ctx,`机器人 ${alive}/${b.ownerSlot==null?1:MAX_ROBOTS}  改造费 木${ROBOT_COST.wood} 金${ROBOT_COST.gold}`,L.x+26,ty);ty+=19;ctx.fillStyle='#90A4AE';drawDisplayText(ctx,unlocked?(tank?'附近坦克可改造，乘员和驾驶员会保留':'把坦克开到工厂附近再改造'):'升级坦克科技到 5 级后解锁改造',L.x+26,ty);drawDisplayText(ctx,'原值继承坦克升级与模块，不额外强化',L.x+26,ty+22,L.w-48);} else if(b.type==='robotLab'){ctx.fillStyle='#E0E0E0';ctx.font='14px sans-serif';drawDisplayText(ctx,'机器人科技 · 叠加坦克继承属性',L.x+20,ty,L.w-40);ty+=23;ctx.font='13px sans-serif';ctx.fillStyle='#A5D6A7';drawDisplayText(ctx,`装甲 Lv${this.robotTech.armor}/${TANK_TECH_MAX_LEVEL}  减伤 ${robotArmorBonus(this.robotTech.armor)}`,L.x+26,ty);ty+=19;drawDisplayText(ctx,`激光 Lv${this.robotTech.laser}/${TANK_TECH_MAX_LEVEL}  攻击 +${robotDamageBonus(this.robotTech.laser)}`,L.x+26,ty);ty+=19;drawDisplayText(ctx,`小机器人 Lv${this.robotTech.minion}/${TANK_TECH_MAX_LEVEL}  辅助火力和频率提升`,L.x+26,ty);ty+=19;drawDisplayText(ctx,`移动速度 Lv${this.robotTech.speed}/${ROBOT_TECH_SPEED_MAX_LEVEL}  速度 +${Math.round(this.robotTech.speed*ROBOT_TECH_SPEED_PER_LEVEL*100)}%`,L.x+26,ty);ty+=19;drawDisplayText(ctx,`攻击减甲 Lv${this.robotTech.shred||0}/10 · 减甲${(this.robotTech.shred||0)*3}% · 持续4秒`,L.x+26,ty);ty+=19;drawDisplayText(ctx,`护塔 Lv${this.robotTech.guard||0}/5 · 范围420 · 攻+${(this.robotTech.guard||0)*10}% 甲+${(this.robotTech.guard||0)*20}`,L.x+26,ty,L.w-46);ctx.font='12px sans-serif';ctx.fillStyle='#90A4AE';drawDisplayText(ctx,this.robotTech.laser>=10
+ ?`喷火：史莱姆×${ROBOT_FLAME_SLIME_DAMAGE_MUL407}伤害 / 扇形群晕${(robotFlameSlimeStun407(this.robotTech.laser)/1000).toFixed(1)}秒`
+ :'激光 Lv10：普攻射程增加，解锁重炮与喷火',L.x+20,ty+24);drawDisplayText(ctx,'喷火随激光升级增强；全部技能继承屠龙装备',L.x+20,ty+42,L.w-36);if(L.h>=500)drawDisplayText(ctx,`满级狂暴4→3→2→1秒 · 普攻${Math.round(ROBOT_SUPER_DAMAGE_MUL*100)}% · 攻速${Math.round(ROBOT_SUPER_SPEED_MUL*100)}%`,L.x+20,ty+59,L.w-36);} else if(!canUp){const unlockLines=String(upgradeBlockReason).split('，').filter(Boolean).slice(0,2);ctx.fillStyle='rgba(255,183,77,.12)';drawRoundRect(ctx,L.x+16,ty-7,L.w-32,58,8);ctx.fill();ctx.strokeStyle='rgba(255,204,128,.6)';ctx.lineWidth=1;ctx.stroke();ctx.fillStyle='#FFE0B2';ctx.font='bold 12px sans-serif';drawDisplayText(ctx,'解锁方法',L.x+26,ty+10,L.w-52);ctx.fillStyle='#FFCC80';ctx.font='13px sans-serif';unlockLines.forEach((line,i)=>drawDisplayText(ctx,line,L.x+26,ty+29+i*17,L.w-52));} else{ctx.fillStyle='#E0E0E0';ctx.font='14px sans-serif';drawDisplayText(ctx,unlimitedDefense(b.type)&&b.level>=defenseVisualCap(b.type)
+diff --git a/network/mini-demon-follow.js b/network/mini-demon-follow.js
+index 9d0dd11..ce49cea 100644
+--- a/network/mini-demon-follow.js
++++ b/network/mini-demon-follow.js
+@@ -77,7 +77,10 @@ module.exports=function({simulate=()=>true}={}){
+     if(dist(p,b)>reach||dist(p,leader)<m.radius+(leader.radius||34)+9||g.isTerrainBlocked?.(p.x,p.y,m.radius+2))continue;
+     if(buildings.some(q=>alive(q)&&dist(p,q)<m.radius+(q.type==='wall'?Math.max(46,q.radius||0):(q.radius||12))+2))continue;
+     if(peers.some(q=>q.miniFollowMode==='attack'&&q.miniAttackPosition&&q.miniAttackTarget&&!q.miniAttackTarget.dead&&dist(p,q.miniAttackPosition)<m.radius+(q.radius||18)+7))continue;
+-    const cost=dist(m,p)+(b===target?0:55)+(m.miniAttackTarget===b&&m.miniAttackPosition&&dist(p,m.miniAttackPosition)<2?-50:0)+(!clear(g,m,m,p,buildings)?70:0);
++    /*PERF-M1 same choice*/
++    const base=dist(m,p)+(b===target?0:55)+(m.miniAttackTarget===b&&m.miniAttackPosition&&dist(p,m.miniAttackPosition)<2?-50:0);
++    if(!(base<score))continue;
++    const cost=base+(!clear(g,m,m,p,buildings)?70:0);
+     if(cost<score){score=cost;best={target:b,point:p,dir,front};}
+    }
+   }
+@@ -104,7 +107,8 @@ module.exports=function({simulate=()=>true}={}){
+    for(let i=0;i<12;i++){const a=i*Math.PI/6,p={x:leader.x+Math.cos(a)*r,y:leader.y+Math.sin(a)*r};if(!g.isTerrainBlocked?.(p.x,p.y,m.radius+2))nodes.push(p);}
+    const costs=nodes.map(()=>Infinity),prev=[],done=new Set();costs[0]=0;
+    for(let n=0;n<nodes.length;n++){let u=-1;for(let k=0;k<nodes.length;k++)if(!done.has(k)&&(u<0||costs[k]<costs[u]))u=k;if(u<0||!Number.isFinite(costs[u])||u===1)break;done.add(u);
+-    for(let v=1;v<nodes.length;v++){if(v===u||done.has(v)||!clearPeers(nodes[u],nodes[v])||!clear(g,m,nodes[u],nodes[v],buildings))continue;const c=costs[u]+dist(nodes[u],nodes[v]);if(c<costs[v]){costs[v]=c;prev[v]=u;}}
++    /*PERF-M2 same route*/
++    for(let v=1;v<nodes.length;v++){if(v===u||done.has(v))continue;const c=costs[u]+dist(nodes[u],nodes[v]);if(!(c<costs[v]))continue;if(!clearPeers(nodes[u],nodes[v])||!clear(g,m,nodes[u],nodes[v],buildings))continue;costs[v]=c;prev[v]=u;}
+    }
+    if(Number.isFinite(costs[1])){const path=[];for(let k=1;k!==0;k=prev[k])path.unshift(nodes[k]);route={obstacle:leader,lx:leader.x,ly:leader.y,goal:{x:goal.x,y:goal.y},path,index:0};}
+    m.miniLeaderRoute=route||null;m.miniLeaderRouteFailure=route?null:{obstacle:leader,lx:leader.x,ly:leader.y,goal:{x:goal.x,y:goal.y}};m.miniRouteProbeMs=200;
+diff --git a/release.json b/release.json
+index 4290cea..61d31ab 100644
+--- a/release.json
++++ b/release.json
+@@ -2,7 +2,7 @@
+   "version": "wechat627",
+   "preparedArt": true,
+   "assetBase": "https://demon-and-elves-whxh-d9gqr3083ac71b751.webapps.tcloudbase.com/assets/",
+-  "diagnosticBuild": "BN19R10-C3-REBUILT-P0-COW8D-PF1-CLAUDE-R12-GUIDES-SOLO",
++  "diagnosticBuild": "BN19R10-C3-REBUILT-P0-COW8D-PF1-CLAUDE-R12-GUIDES-SOLO-PF4",
+   "diagnosticRelay": {
+     "enabled": false,
+     "approvedOrigin": ""
+diff --git a/single-player-build.js b/single-player-build.js
+index 648434b..aea0676 100644
+--- a/single-player-build.js
++++ b/single-player-build.js
+@@ -43,8 +43,8 @@ function* prepare(env, {installActions=true,offline=()=>true}={}, attach, cement
+   require('./network/resource-three-tier').protectSlotOverwrites(runtime,typeof wx==='undefined'?null:wx);
+   const flags=typeof GameGlobal==='undefined'?{}:GameGlobal;
+   const mode=flags.isIOSHighPerformanceModePlus===true?'高性能+':flags.isIOSHighPerformanceMode===true?'高性能':flags.isIOSHighPerformanceMode===false&&flags.isIOSHighPerformanceModePlus===false?'普通模式':'模式待确认';
+-  const testLabel='COW8D-PF1-CLAUDE-R12-GUIDES-SOLO · 单人测试 · '+mode;
+-  runtime.releaseLabel = 'COW8D-PF1-CLAUDE-R12-GUIDES-SOLO · 单人测试 · '+mode;
++  const testLabel='R12-PF4-CLAUDE · 单人测试 · '+mode;
++  runtime.releaseLabel = 'R12-PF4-CLAUDE · 单人测试 · '+mode;
+   installPreparedAttach(function(game) {
+     attach.call(this, game);
+     const guide=()=>offline()&&game.operationGuideModeR13();
+@@ -176,10 +176,11 @@ function* prepare(env, {installActions=true,offline=()=>true}={}, attach, cement
+       ctx.save();
+       try {
+         ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
+-        ctx.fillStyle = 'rgba(8,30,23,.78)'; ctx.fillRect(w / 2 - 100, y - 10, 200, 22);
+-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+-        ctx.font = 'bold 12px sans-serif'; ctx.fillStyle = '#f4e2aa';
+-        ctx.fillText(runtime.nativeText(testLabel), w / 2, y + 1);
++        ctx.font = 'bold 12px sans-serif';
++        const label = runtime.nativeText(testLabel + (env.window.dirtyRedrawStateBN?.label() || '')), bw = Math.min(w - 8, Math.max(200, ctx.measureText(label).width + 16));
++        ctx.fillStyle = 'rgba(8,30,23,.78)'; ctx.fillRect(w / 2 - bw / 2, y - 10, bw, 22);
++        ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#f4e2aa';
++        ctx.fillText(label, w / 2, y + 1, w - 16);
+       } finally { ctx.restore(); }
+       return result;
+     };

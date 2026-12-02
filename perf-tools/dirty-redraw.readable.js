@@ -16,7 +16,8 @@
 //    matrix object, or re-set with the same numbers, antialias differently by one level.
 //  - The clip region's bounding box always spans the whole canvas (two opposite corner cells are always repainted): CoreGraphics
 //    cuts path geometry at the clip's bounds, and an edge cut there antialiases slightly differently.
-//  - Calls that are not bit-exact under a region clip (a user clip that cuts the call, gradients, patterns, shadows) make the frame
+//  - A fill or stroke with a gradient or pattern is bit-exact when the region contains the whole call, so a region that touches one is
+//    grown to contain it. Calls that are not exact at all (a user clip that cuts the call, gradient text, shadows) make the frame
 //    repaint in full when they touch a changed cell.
 //  - Every 120th recorded frame, and the first after any pause, is painted in full, so nothing wrong can stay on screen for long.
 
@@ -106,12 +107,13 @@ function createCore(rc, mk, opts) {
     if (shadowed(cur)) return 'shadow'; // a shadow drawn by a replay differs from the direct call when the save/restore nesting differs
     return null;
   }
-  // an op whose result under the region clip could differ from an unclipped draw by a level, so it may only be repainted in full
+  // ops whose result under the region clip could differ from an unclipped draw by a level. Those with a gradient or pattern are exact
+  // when the region contains the whole call ('whole'); the others make the frame repaint in full (a reason)
   function unsafe(o) {
     const s = o.s, k = o.k;
     if (s.clip) { if (s.clip.up || s.clip.cmds.length !== 1 || s.clip.cmds[0].n !== 5 || !clipInside(s.clip.cmds[0], o.b)) return 'clip'; }
-    if ((k === 0 || k === 6 || k === 4) && typeof s.fillStyle !== 'string') return 'gradient';
-    if ((k === 1 || k === 7 || k === 5) && typeof s.strokeStyle !== 'string') return 'gradient';
+    if ((k === 0 || k === 6) && typeof s.fillStyle !== 'string' || (k === 1 || k === 7) && typeof s.strokeStyle !== 'string') return opts.noGrad ? 'gradient' : 'whole';
+    if (k === 4 && typeof s.fillStyle !== 'string' || k === 5 && typeof s.strokeStyle !== 'string') return 'gradient';
     return null;
   }
   // a user clip is irrelevant to a call that lies well inside a single axis-aligned rect
@@ -295,7 +297,13 @@ function createCore(rc, mk, opts) {
     if (!grid[0]) { grid[0] = 1; cells++; }
     if (!grid[gw * gh - 1]) { grid[gw * gh - 1] = 1; cells++; }
     let why = cells > FULL_FRACTION * gw * gh ? 'area' : null;
-    if (!why) for (const o of list) { const u = unsafe(o); if (u && hits(o.b)) { why = 'unsafe ' + u; break; } }
+    if (!why) { // grow the region until every gradient call that it touches is inside it, then look for calls that cannot be clipped
+      const wide = [], bad = [];
+      for (const o of list) { const u = unsafe(o); if (u === 'whole') wide.push(o); else if (u) bad.push([o, u]); }
+      for (let before = -1; before !== cells;) { before = cells; for (const o of wide) if (hits(o.b)) mark(o.b); }
+      if (cells > FULL_FRACTION * gw * gh) why = 'area';
+      else for (const q of bad) if (hits(q[0].b)) { why = 'unsafe ' + q[1]; break; }
+    }
     if (why) { stats.full++; note(why); healIn = HEAL_FRAMES; paintAll(); rebase(); finish(list, W, H); return DYNAMIC; }
     const rects = [], open = new Map();
     for (let r = 0; r < gh; r++) {
@@ -517,12 +525,12 @@ function createCore(rc, mk, opts) {
 // ---- game side ---------------------------------------------------------------------------------------------------------------
 // The T1 probe tells whether the main canvas is drawn by the CPU (mode 'image'). Only then is the layer used, after a short
 // self check on small canvases: the same script is drawn through the layer and straight, and every pixel must agree.
-function selfCheck(mk) {
+function selfCheck(mk, grad) {
   const W = 256, H = 256;
   const tile = mk(24, 32), t = tile.getContext('2d');
   t.fillStyle = '#3a6'; t.fillRect(0, 0, 24, 32); t.fillStyle = 'rgba(230,60,20,.7)'; t.fillRect(3, 5, 9, 14); t.fillStyle = '#ff0'; t.fillRect(13, 18, 7, 9);
   // everything that the game draws with, mostly still, a few calls moving with f
-  const script = (c, f) => {
+  const script = (c, f, made) => { // made: this context's gradients, one set per f so that a repeated frame really repeats
     c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
     c.clearRect(0, 0, W, H); c.fillStyle = '#284554'; c.fillRect(0, 0, W, H);
     c.imageSmoothingEnabled = false; c.drawImage(tile, 8, 8, 24, 32); c.drawImage(tile, 200, 12, 36, 48);
@@ -535,16 +543,31 @@ function selfCheck(mk) {
     c.save(); c.setLineDash([5, 3]); c.beginPath(); c.moveTo(100, 180); c.lineTo(170, 226); c.stroke(); c.restore();
     c.font = 'bold 14px sans-serif'; c.textBaseline = 'middle'; c.fillStyle = '#fff'; c.fillText('等级 37', 8, 110); c.lineWidth = 3; c.strokeStyle = '#123'; c.strokeText('37', 140, 200);
     c.globalCompositeOperation = 'lighter'; c.globalAlpha = .4; c.drawImage(tile, 210, 196, 24, 32); c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1;
+    if (grad) { // two panels that the moving sprite crosses, a still glow and a moving arrow
+      const g = made.still || (made.still = [c.createLinearGradient(64, 68, 64, 100), c.createRadialGradient(214, 150, 2, 214, 150, 14), c.createLinearGradient(44, 66, 139, 111)]), x = 24 + f * 3;
+      let a = made[f];
+      if (!a) {
+        a = made[f] = c.createLinearGradient(x, 176, x, 149); a.addColorStop(0, 'rgba(96,255,146,1)'); a.addColorStop(.4, 'rgba(96,255,146,.94)'); a.addColorStop(1, 'rgba(96,255,146,.25)');
+        if (!f) {
+          g[0].addColorStop(0, 'rgba(25,39,39,.97)'); g[0].addColorStop(1, 'rgba(90,24,25,.6)'); g[1].addColorStop(0, 'rgba(255,226,167,.7)'); g[1].addColorStop(1, 'rgba(255,226,167,0)');
+          g[2].addColorStop(0, 'rgba(201,40,90,.83)'); g[2].addColorStop(.5, 'rgba(31,163,222,.41)'); g[2].addColorStop(1, 'rgba(120,250,17,.67)');
+        }
+      }
+      c.fillStyle = g[2]; c.fillRect(44.25, 66.5, 95.5, 45.25);
+      c.fillStyle = g[0]; c.beginPath(); c.moveTo(70, 68.5); c.lineTo(118, 68.5); c.quadraticCurveTo(124, 68.5, 124, 75); c.lineTo(124, 100); c.lineTo(64, 100); c.lineTo(64, 75); c.quadraticCurveTo(64, 68.5, 70, 68.5); c.closePath(); c.fill();
+      c.fillStyle = g[1]; c.fillRect(200, 136, 28, 28);
+      c.fillStyle = a; c.beginPath(); c.moveTo(x - 5, 149); c.lineTo(x + 5, 149); c.lineTo(x + 5, 164); c.lineTo(x + 13, 164); c.lineTo(x, 176); c.lineTo(x - 13, 164); c.lineTo(x - 5, 164); c.closePath(); c.fill();
+    }
     // moving: a sprite, a number and a line
     c.imageSmoothingEnabled = false; c.drawImage(tile, 60 + f * 5, 70, 24, 32);
     c.fillStyle = '#ffe19a'; c.fillText('HP ' + (40 + f), 150, 14); c.beginPath(); c.moveTo(8, 60); c.lineTo(40 + f * 2, 66.5); c.lineWidth = 2; c.strokeStyle = '#f66'; c.stroke();
   };
-  const A = mk(W, H).getContext('2d'), B = mk(W, H).getContext('2d'), core = createCore(A, mk, {});
+  const A = mk(W, H).getContext('2d'), B = mk(W, H).getContext('2d'), core = createCore(A, mk, { noGrad: !grad }), ma = {}, mb = {};
   core.track(Object.getPrototypeOf(A)); core.install();
   try {
     for (let f = 0; f < 10; f++) {
       if (!core.begin()) return 'recording did not start';
-      script(A, f >> 1); core.end(); script(B, f >> 1);
+      script(A, f >> 1, ma); core.end(); script(B, f >> 1, mb);
       const x = A.getImageData(0, 0, W, H).data, y = B.getImageData(0, 0, W, H).data;
       for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return 'pixel differs at frame ' + f;
     }
@@ -566,9 +589,10 @@ module.exports = function (env) {
     const tint = W.screenTintStateBN, mode = tint && tint.mode ? tint.mode() : null;
     if (force !== 'on' && mode !== 'image') return mode === null ? state : off(mode === 'fill' ? 'gpu' : 'no probe');
     try {
-      const why = selfCheck(mk);
-      if (why) return off('self check: ' + why);
-      core = createCore(game.ctx, mk, {});
+      let why = selfCheck(mk, true);
+      const noGrad = !!why; // gradients are not exact here: as before, a frame in which one is touched is painted in full
+      if (noGrad) { why = selfCheck(mk, false); if (why) return off('self check: ' + why); reason = 'no gradients'; }
+      core = createCore(game.ctx, mk, { noGrad });
       core.track(Object.getPrototypeOf(game.ctx)); core.track(Object.getPrototypeOf(mk(1, 1).getContext('2d'))); core.trackSize(); core.hookMainSize();
       core.install();
       const draw = game.draw;

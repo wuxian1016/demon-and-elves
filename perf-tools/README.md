@@ -87,3 +87,15 @@ npm install
 | `www/idle.html`、`calls.html` | 几乎不画东西时的固定开销、每种画布调用的单次开销 | 直接打开 |
 
 `driver.js` 新增参数：`pace=1`（按真实 60 帧播放，配 `flush=0`）、`dumphome=N`（首页画 N 帧后输出截图）、`d1*` 系列（早期原型用，可忽略）。
+
+## 2026-12-03 新增（R12-PF4 这轮）
+
+| 文件 | 做什么 | 用法 |
+|---|---|---|
+| `dirty-redraw.readable.js` | 更新为 PF4 的模块（渐变、图案按整次绘制重画；自检加渐变） | 同前 |
+| `WebKit测试/guidecmp.py` | 引导开着（0 个电脑队友）的 8 个对局，T1 和新版逐帧比对 | `python3 guidecmp.py t1 pf4 [序号,序号]` |
+| `WebKit测试/www/grad.html` | 12 种渐变 / 图案画法，重画区域盖住整次绘制（`m=cover`）或任意（`m=any`）时，和不裁剪是否逐位一致 | `WK_NOACCEL=1 ./wkrun "http://127.0.0.1:8766/grad.html?n=100&m=cover,any" 300` |
+| `WebKit测试/www/redraw.html` | 加了 8 类渐变 / 图案（`grad=1`）、放宽局部重画面积上限（`ff=0.97`）、渐变占比（`gp=.5`） | `redraw.html?ptypes=1&grad=1&fl=BC&ff=0.97&w=420&h=520&opn=14` |
+| `WebKit测试/www/sc.html` | 开机自检（带渐变和不带渐变）单独运行 | `WK_NOACCEL=1 ./wkrun "http://127.0.0.1:8766/sc.html" 60` |
+
+网页版的测试页在 `恶魔与精灵_R12-PF4优化/网页版/测试/`：`drv.html`（放在网站目录旁边，用 iframe 驱动网页版：`drv.html?site=r12&q=%3Fcanvas%3Dcpu&sample=15&allies=0` 每 10 秒打印一次省电重画的统计）、`touch.py`（无头 Chrome 模拟触屏双指）、`pubcheck.py`（逐文件核对公开网址）。

@@ -1,0 +1,44 @@
+occlusion detection off
+home ready 534 ms  390x844 dpr 2
+label · 画布CPU · 省电重画开 | state=on reason= tint={"why":"cpu","fill":[5,3],"image":[1,1],"colors":10}
+round ready 4520 ms, state prep, allies 8
+10s prep {"frames":599,"recorded":383,"full":37,"partial":346,"skipped":0,"cooled":216,"reasons":{"forced":1,"area":19,"first":15}}
+20s prep {"frames":600,"recorded":600,"full":9,"partial":591,"skipped":0,"cooled":0,"reasons":{"area":5}}
+30s prep {"frames":600,"recorded":600,"full":9,"partial":591,"skipped":0,"cooled":0,"reasons":{"area":6}}
+40s prep {"frames":600,"recorded":600,"full":9,"partial":591,"skipped":0,"cooled":0,"reasons":{"area":6}}
+50s prep {"frames":600,"recorded":600,"full":10,"partial":590,"skipped":0,"cooled":0,"reasons":{"area":7}}
+60s hunt {"frames":600,"recorded":600,"full":10,"partial":590,"skipped":0,"cooled":0,"reasons":{"area":5}}
+70s hunt {"frames":599,"recorded":347,"full":47,"partial":300,"skipped":0,"cooled":252,"reasons":{"area":26,"first":20}}
+80s hunt {"frames":598,"recorded":552,"full":18,"partial":534,"skipped":0,"cooled":46,"reasons":{"area":10,"first":5}}
+90s hunt {"frames":600,"recorded":600,"full":5,"partial":595,"skipped":0,"cooled":0,"reasons":{"area":1}}
+100s hunt {"frames":601,"recorded":601,"full":5,"partial":596,"skipped":0,"cooled":0,"reasons":{}}
+110s hunt {"frames":600,"recorded":600,"full":5,"partial":595,"skipped":0,"cooled":0,"reasons":{}}
+120s hunt {"frames":600,"recorded":600,"full":6,"partial":594,"skipped":0,"cooled":0,"reasons":{"area":1}}
+130s hunt {"frames":601,"recorded":601,"full":5,"partial":596,"skipped":0,"cooled":0,"reasons":{}}
+140s hunt {"frames":600,"recorded":600,"full":5,"partial":595,"skipped":0,"cooled":0,"reasons":{}}
+150s hunt {"frames":600,"recorded":600,"full":5,"partial":595,"skipped":0,"cooled":0,"reasons":{}}
+160s hunt {"frames":601,"recorded":601,"full":5,"partial":596,"skipped":0,"cooled":0,"reasons":{}}
+170s hunt {"frames":600,"recorded":600,"full":5,"partial":595,"skipped":0,"cooled":0,"reasons":{}}
+180s hunt {"frames":600,"recorded":600,"full":5,"partial":595,"skipped":0,"cooled":0,"reasons":{}}
+190s hunt {"frames":601,"recorded":601,"full":5,"partial":596,"skipped":0,"cooled":0,"reasons":{}}
+200s hunt {"frames":600,"recorded":600,"full":5,"partial":595,"skipped":0,"cooled":0,"reasons":{}}
+210s hunt {"frames":598,"recorded":598,"full":5,"partial":593,"skipped":0,"cooled":0,"reasons":{}}
+220s hunt {"frames":594,"recorded":594,"full":5,"partial":589,"skipped":0,"cooled":0,"reasons":{}}
+230s hunt {"frames":599,"recorded":599,"full":4,"partial":595,"skipped":0,"cooled":0,"reasons":{}}
+240s hunt {"frames":598,"recorded":598,"full":5,"partial":593,"skipped":0,"cooled":0,"reasons":{}}
+250s hunt {"frames":599,"recorded":599,"full":5,"partial":594,"skipped":0,"cooled":0,"reasons":{}}
+260s hunt {"frames":599,"recorded":599,"full":5,"partial":594,"skipped":0,"cooled":0,"reasons":{}}
+270s hunt {"frames":599,"recorded":599,"full":5,"partial":594,"skipped":0,"cooled":0,"reasons":{}}
+280s hunt {"frames":601,"recorded":601,"full":5,"partial":596,"skipped":0,"cooled":0,"reasons":{}}
+290s hunt {"frames":600,"recorded":600,"full":5,"partial":595,"skipped":0,"cooled":0,"reasons":{}}
+300s hunt {"frames":599,"recorded":599,"full":5,"partial":594,"skipped":0,"cooled":0,"reasons":{}}
+310s hunt {"frames":596,"recorded":596,"full":5,"partial":591,"skipped":0,"cooled":0,"reasons":{}}
+320s hunt {"frames":598,"recorded":598,"full":5,"partial":593,"skipped":0,"cooled":0,"reasons":{}}
+330s hunt {"frames":592,"recorded":592,"full":5,"partial":587,"skipped":0,"cooled":0,"reasons":{}}
+340s hunt {"frames":594,"recorded":594,"full":5,"partial":589,"skipped":0,"cooled":0,"reasons":{}}
+350s hunt {"frames":595,"recorded":595,"full":5,"partial":590,"skipped":0,"cooled":0,"reasons":{}}
+360s hunt {"frames":593,"recorded":593,"full":5,"partial":588,"skipped":0,"cooled":0,"reasons":{}}
+370s hunt {"frames":600,"recorded":600,"full":5,"partial":595,"skipped":0,"cooled":0,"reasons":{}}
+380s hunt {"frames":600,"recorded":600,"full":5,"partial":595,"skipped":0,"cooled":0,"reasons":{}}
+390s hunt {"frames":600,"recorded":600,"full":5,"partial":595,"skipped":0,"cooled":0,"reasons":{}}
+400s hunt {"frames":599,"recorded":599,"full":5,"partial":594,"skipped":0,"cooled":0,"reasons":{}}

@@ -77,8 +77,8 @@ return null;
 function unsafe(o) {
 const s = o.s, k = o.k;
 if (s.clip) { if (s.clip.up || s.clip.cmds.length !== 1 || s.clip.cmds[0].n !== 5 || !clipInside(s.clip.cmds[0], o.b)) return 'clip'; }
-if ((k === 0 || k === 6 || k === 4) && typeof s.fillStyle !== 'string') return 'gradient';
-if ((k === 1 || k === 7 || k === 5) && typeof s.strokeStyle !== 'string') return 'gradient';
+if ((k === 0 || k === 6) && typeof s.fillStyle !== 'string' || (k === 1 || k === 7) && typeof s.strokeStyle !== 'string') return opts.noGrad ? 'gradient' : 'whole';
+if (k === 4 && typeof s.fillStyle !== 'string' || k === 5 && typeof s.strokeStyle !== 'string') return 'gradient';
 return null;
 }
 function clipInside(cmd, b) {
@@ -251,7 +251,13 @@ if (!cells) { stats.skipped++; finish(list, W, H); return SKIP; }
 if (!grid[0]) { grid[0] = 1; cells++; }
 if (!grid[gw * gh - 1]) { grid[gw * gh - 1] = 1; cells++; }
 let why = cells > FULL_FRACTION * gw * gh ? 'area' : null;
-if (!why) for (const o of list) { const u = unsafe(o); if (u && hits(o.b)) { why = 'unsafe ' + u; break; } }
+if (!why) {
+const wide = [], bad = [];
+for (const o of list) { const u = unsafe(o); if (u === 'whole') wide.push(o); else if (u) bad.push([o, u]); }
+for (let before = -1; before !== cells;) { before = cells; for (const o of wide) if (hits(o.b)) mark(o.b); }
+if (cells > FULL_FRACTION * gw * gh) why = 'area';
+else for (const q of bad) if (hits(q[0].b)) { why = 'unsafe ' + q[1]; break; }
+}
 if (why) { stats.full++; note(why); healIn = HEAL_FRAMES; paintAll(); rebase(); finish(list, W, H); return DYNAMIC; }
 const rects = [], open = new Map();
 for (let r = 0; r < gh; r++) {
@@ -454,11 +460,11 @@ setMode(x) { if (x === 'off') { broken = true; } },
 _paintOn(other) { const keep = tgt; tgt = other; applied = null; rch = undefined; N.save.call(other); N.setTransform.call(other, 1, 0, 0, 1, 0, 0); for (const o of prev || []) exec(o); N.restore.call(other); tgt = keep; applied = null; rch = undefined; },
 };
 }
-function selfCheck(mk) {
+function selfCheck(mk, grad) {
 const W = 256, H = 256;
 const tile = mk(24, 32), t = tile.getContext('2d');
 t.fillStyle = '#3a6'; t.fillRect(0, 0, 24, 32); t.fillStyle = 'rgba(230,60,20,.7)'; t.fillRect(3, 5, 9, 14); t.fillStyle = '#ff0'; t.fillRect(13, 18, 7, 9);
-const script = (c, f) => {
+const script = (c, f, made) => {
 c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
 c.clearRect(0, 0, W, H); c.fillStyle = '#284554'; c.fillRect(0, 0, W, H);
 c.imageSmoothingEnabled = false; c.drawImage(tile, 8, 8, 24, 32); c.drawImage(tile, 200, 12, 36, 48);
@@ -471,15 +477,30 @@ c.beginPath(); c.arc(130, 120, 22, 0, 5.4); c.stroke(); c.beginPath(); c.arc(180
 c.save(); c.setLineDash([5, 3]); c.beginPath(); c.moveTo(100, 180); c.lineTo(170, 226); c.stroke(); c.restore();
 c.font = 'bold 14px sans-serif'; c.textBaseline = 'middle'; c.fillStyle = '#fff'; c.fillText('等级 37', 8, 110); c.lineWidth = 3; c.strokeStyle = '#123'; c.strokeText('37', 140, 200);
 c.globalCompositeOperation = 'lighter'; c.globalAlpha = .4; c.drawImage(tile, 210, 196, 24, 32); c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1;
+if (grad) {
+const g = made.still || (made.still = [c.createLinearGradient(64, 68, 64, 100), c.createRadialGradient(214, 150, 2, 214, 150, 14), c.createLinearGradient(44, 66, 139, 111)]), x = 24 + f * 3;
+let a = made[f];
+if (!a) {
+a = made[f] = c.createLinearGradient(x, 176, x, 149); a.addColorStop(0, 'rgba(96,255,146,1)'); a.addColorStop(.4, 'rgba(96,255,146,.94)'); a.addColorStop(1, 'rgba(96,255,146,.25)');
+if (!f) {
+g[0].addColorStop(0, 'rgba(25,39,39,.97)'); g[0].addColorStop(1, 'rgba(90,24,25,.6)'); g[1].addColorStop(0, 'rgba(255,226,167,.7)'); g[1].addColorStop(1, 'rgba(255,226,167,0)');
+g[2].addColorStop(0, 'rgba(201,40,90,.83)'); g[2].addColorStop(.5, 'rgba(31,163,222,.41)'); g[2].addColorStop(1, 'rgba(120,250,17,.67)');
+}
+}
+c.fillStyle = g[2]; c.fillRect(44.25, 66.5, 95.5, 45.25);
+c.fillStyle = g[0]; c.beginPath(); c.moveTo(70, 68.5); c.lineTo(118, 68.5); c.quadraticCurveTo(124, 68.5, 124, 75); c.lineTo(124, 100); c.lineTo(64, 100); c.lineTo(64, 75); c.quadraticCurveTo(64, 68.5, 70, 68.5); c.closePath(); c.fill();
+c.fillStyle = g[1]; c.fillRect(200, 136, 28, 28);
+c.fillStyle = a; c.beginPath(); c.moveTo(x - 5, 149); c.lineTo(x + 5, 149); c.lineTo(x + 5, 164); c.lineTo(x + 13, 164); c.lineTo(x, 176); c.lineTo(x - 13, 164); c.lineTo(x - 5, 164); c.closePath(); c.fill();
+}
 c.imageSmoothingEnabled = false; c.drawImage(tile, 60 + f * 5, 70, 24, 32);
 c.fillStyle = '#ffe19a'; c.fillText('HP ' + (40 + f), 150, 14); c.beginPath(); c.moveTo(8, 60); c.lineTo(40 + f * 2, 66.5); c.lineWidth = 2; c.strokeStyle = '#f66'; c.stroke();
 };
-const A = mk(W, H).getContext('2d'), B = mk(W, H).getContext('2d'), core = createCore(A, mk, {});
+const A = mk(W, H).getContext('2d'), B = mk(W, H).getContext('2d'), core = createCore(A, mk, { noGrad: !grad }), ma = {}, mb = {};
 core.track(Object.getPrototypeOf(A)); core.install();
 try {
 for (let f = 0; f < 10; f++) {
 if (!core.begin()) return 'recording did not start';
-script(A, f >> 1); core.end(); script(B, f >> 1);
+script(A, f >> 1, ma); core.end(); script(B, f >> 1, mb);
 const x = A.getImageData(0, 0, W, H).data, y = B.getImageData(0, 0, W, H).data;
 for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return 'pixel differs at frame ' + f;
 }
@@ -499,9 +520,10 @@ const force = W.dirtyRedrawModeBN;
 const tint = W.screenTintStateBN, mode = tint && tint.mode ? tint.mode() : null;
 if (force !== 'on' && mode !== 'image') return mode === null ? state : off(mode === 'fill' ? 'gpu' : 'no probe');
 try {
-const why = selfCheck(mk);
-if (why) return off('self check: ' + why);
-core = createCore(game.ctx, mk, {});
+let why = selfCheck(mk, true);
+const noGrad = !!why;
+if (noGrad) { why = selfCheck(mk, false); if (why) return off('self check: ' + why); reason = 'no gradients'; }
+core = createCore(game.ctx, mk, { noGrad });
 core.track(Object.getPrototypeOf(game.ctx)); core.track(Object.getPrototypeOf(mk(1, 1).getContext('2d'))); core.trackSize(); core.hookMainSize();
 core.install();
 const draw = game.draw;

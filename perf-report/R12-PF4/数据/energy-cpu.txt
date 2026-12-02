@@ -1,0 +1,6 @@
+guide-prep   t1    GPUproc 9.20 ms 61.38 mJ | web 0.98 ms 4.03 mJ | total 65.42 mJ/frame = 3925 mW | frame mean 16.68 p95 18.18 ms
+guide-prep   pf3   GPUproc 9.18 ms 61.52 mJ | web 1.02 ms 4.38 mJ | total 65.90 mJ/frame = 3954 mW | frame mean 16.68 p95 18.18 ms
+guide-prep   pf4   GPUproc 6.72 ms 43.18 mJ | web 1.28 ms 5.65 mJ | total 48.83 mJ/frame = 2930 mW | frame mean 16.64 p95 18.02 ms
+guide-hunt   t1    GPUproc 6.12 ms 41.08 mJ | web 0.81 ms 3.14 mJ | total 44.22 mJ/frame = 2653 mW | frame mean 16.69 p95 17.53 ms
+guide-hunt   pf3   GPUproc 5.68 ms 36.17 mJ | web 1.03 ms 3.92 mJ | total 40.09 mJ/frame = 2406 mW | frame mean 16.68 p95 17.34 ms
+guide-hunt   pf4   GPUproc 4.91 ms 27.13 mJ | web 1.12 ms 4.22 mJ | total 31.36 mJ/frame = 1882 mW | frame mean 16.66 p95 17.55 ms

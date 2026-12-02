@@ -3,7 +3,7 @@ const send = (s) => window.webkit.messageHandlers.log.postMessage(String(s));
 const Q = new URLSearchParams(location.search);
 const module = { exports: {} };
 </script><script>
-(function () { const req = new XMLHttpRequest(); req.open('GET', 'redraw.js', false); req.send(); new Function('module', 'exports', 'require', req.responseText)(module, module.exports, () => ({})); })();
+(function () { const req = new XMLHttpRequest(); req.open('GET', Q.get('mod') || 'redraw.js', false); req.send(); new Function('module', 'exports', 'require', Q.get('ff') ? req.responseText.replace('FULL_FRACTION = 0.55', 'FULL_FRACTION = ' + Q.get('ff')) : req.responseText)(module, module.exports, () => ({})); })();
 const mkC = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
 const createDirty = (rc, o) => { const core = module.exports.createCore(rc, mkC, Object.assign({ noCool: true }, o || {})); return { trackOffscreen() { core.track(Object.getPrototypeOf(rc)); }, install: core.install, begin(r) { return r ? core.begin() : false; }, end: core.end, invalidate: core.invalidate, stats: core.stats, core }; };
 
@@ -18,10 +18,10 @@ function makeOps(rand, tiles) {
   return ops;
 }
 const FLG = new URLSearchParams(location.search).get('fl') || '';
-function randomOp(rand, tiles) { const o = randomOp0(rand, tiles); if (NOGRAD && o.t === 10) o.t = 3; if (FLG.includes('A')) o.a = 1; if (FLG.includes('R')) { o.rot = 0; o.sx = o.sy = 1; } if (FLG.includes('B')) o.blur = 0; if (FLG.includes('C')) o.clip = false; if (FLG.includes('G')) o.gco = 'source-over'; if (FLG.includes('I')) { o.x = Math.round(o.x); o.y = Math.round(o.y); } if (FLG.includes('N')) { o.c = o.c.replace(/,[\d.]+\)$/, ',1)'); o.c2 = o.c2.replace(/,[\d.]+\)$/, ',1)'); } return o; }
+function randomOp(rand, tiles) { const o = randomOp0(rand, tiles); if (NOGRAD && o.t === 10) o.t = 3; if (Q.get('gp') && o.t >= 14 && rand() > +Q.get('gp')) o.t = o.t % 14; if (FLG.includes('A')) o.a = 1; if (FLG.includes('R')) { o.rot = 0; o.sx = o.sy = 1; } if (FLG.includes('B')) o.blur = 0; if (FLG.includes('C')) o.clip = false; if (FLG.includes('G')) o.gco = 'source-over'; if (FLG.includes('I')) { o.x = Math.round(o.x); o.y = Math.round(o.y); } if (FLG.includes('N')) { o.c = o.c.replace(/,[\d.]+\)$/, ',1)'); o.c2 = o.c2.replace(/,[\d.]+\)$/, ',1)'); } return o; }
 function randomOp0(rand, tiles) {
   const R = (a, b) => a + rand() * (b - a), col = () => `rgba(${rand() * 255 | 0},${rand() * 255 | 0},${rand() * 255 | 0},${(rand() < .4 ? 1 : R(.15, .9)).toFixed(2)})`;
-  const o = { t: rand() * 14 | 0, x: R(-30, W), y: R(-30, H), w: R(4, 90), h: R(4, 90), c: col(), c2: col(), a: rand() < .5 ? 1 : R(.2, .95), rot: rand() < .3 ? R(-1, 1) : 0, sx: rand() < .2 ? R(.6, 1.7) : 1, sy: rand() < .2 ? R(.6, 1.7) : 1, lw: R(.5, 7), join: ['miter', 'round', 'bevel'][rand() * 3 | 0], cap: ['butt', 'round', 'square'][rand() * 3 | 0], txt: 'A' + (rand() * 999 | 0) + ['战', 'x', '金币'][rand() * 3 | 0], fs: R(8, 34) | 0, al: ['left', 'center', 'right', 'start', 'end'][rand() * 5 | 0], bl: ['top', 'middle', 'alphabetic', 'bottom', 'hanging', 'ideographic'][rand() * 6 | 0], blur: rand() < .15 ? R(1, 9) : 0, shx: R(-6, 6), img: rand() * tiles.length | 0, smooth: rand() < .5, gco: rand() < .1 ? ['lighter', 'multiply', 'screen', 'overlay'][rand() * 4 | 0] : 'source-over', clip: rand() < .15, pts: Array.from({ length: 3 + (rand() * 5 | 0) }, () => [R(-20, 40), R(-20, 40)]) };
+  const o = { t: rand() * (Q.get('grad') ? 22 : 14) | 0, x: R(-30, W), y: R(-30, H), w: R(4, 90), h: R(4, 90), c: col(), c2: col(), a: rand() < .5 ? 1 : R(.2, .95), rot: rand() < .3 ? R(-1, 1) : 0, sx: rand() < .2 ? R(.6, 1.7) : 1, sy: rand() < .2 ? R(.6, 1.7) : 1, lw: R(.5, 7), join: ['miter', 'round', 'bevel'][rand() * 3 | 0], cap: ['butt', 'round', 'square'][rand() * 3 | 0], txt: 'A' + (rand() * 999 | 0) + ['战', 'x', '金币'][rand() * 3 | 0], fs: R(8, 34) | 0, al: ['left', 'center', 'right', 'start', 'end'][rand() * 5 | 0], bl: ['top', 'middle', 'alphabetic', 'bottom', 'hanging', 'ideographic'][rand() * 6 | 0], blur: rand() < .15 ? R(1, 9) : 0, shx: R(-6, 6), img: rand() * tiles.length | 0, smooth: rand() < .5, gco: rand() < .1 ? ['lighter', 'multiply', 'screen', 'overlay'][rand() * 4 | 0] : 'source-over', clip: rand() < .15, pts: Array.from({ length: 3 + (rand() * 5 | 0) }, () => [R(-20, 40), R(-20, 40)]) };
   return o;
 }
 function drawOp(ctx, o, tiles) {
@@ -45,6 +45,14 @@ function drawOp(ctx, o, tiles) {
     case 10: { const g = ctx.createLinearGradient(0, 0, o.w, o.h); g.addColorStop(0, o.c); g.addColorStop(1, o.c2); ctx.fillStyle = g; ctx.fillRect(0, 0, o.w, o.h); break; }
     case 11: ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(o.w, 0, o.w, o.h); ctx.bezierCurveTo(0, o.h, 10, 30, 0, o.h / 2); ctx.stroke(); break;
     case 12: ctx.beginPath(); ctx.ellipse(8, 8, 14, 9, 0.4, 0, 5); ctx.fill(); break;
+    case 14: { const g = ctx.createLinearGradient(0, 0, 0, o.h); g.addColorStop(0, o.c); g.addColorStop(.4, o.c2); g.addColorStop(1, o.c); ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(o.pts[0][0], o.pts[0][1]); for (const p of o.pts) ctx.lineTo(p[0], p[1]); ctx.closePath(); ctx.fill(); break; }
+    case 15: { const R = o.w / 2 + 4, g = ctx.createRadialGradient(0, 0, R * .1, 0, 0, R); g.addColorStop(0, o.c); g.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = g; ctx.fillRect(-R, -R, R * 2, R * 2); break; }
+    case 16: { const R = o.w / 2 + 4, g = ctx.createRadialGradient(0, 0, 0, 0, 0, R); g.addColorStop(0, o.c); g.addColorStop(1, o.c2); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, R, 0, 6.2831853); ctx.fill(); break; }
+    case 17: { const g = ctx.createLinearGradient(0, 0, o.w, 0); g.addColorStop(0, o.c); g.addColorStop(1, o.c2); ctx.strokeStyle = g; ctx.beginPath(); ctx.moveTo(o.pts[0][0], o.pts[0][1]); for (const p of o.pts) ctx.lineTo(p[0], p[1]); ctx.stroke(); break; }
+    case 18: { const r = Math.min(8, o.w / 2, o.h / 2), w = o.w, h = o.h, g = ctx.createLinearGradient(0, 0, 0, h); g.addColorStop(0, o.c); g.addColorStop(1, o.c2); ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(r, 0); ctx.lineTo(w - r, 0); ctx.quadraticCurveTo(w, 0, w, r); ctx.lineTo(w, h - r); ctx.quadraticCurveTo(w, h, w - r, h); ctx.lineTo(r, h); ctx.quadraticCurveTo(0, h, 0, h - r); ctx.lineTo(0, r); ctx.quadraticCurveTo(0, 0, r, 0); ctx.closePath(); ctx.fill(); break; }
+    case 19: ctx.fillStyle = ctx.createPattern(tiles[o.img], 'repeat'); ctx.fillRect(0, 0, o.w, o.h); break;
+    case 20: { const g = ctx.createLinearGradient(0, 0, o.w, o.h); g.addColorStop(0, o.c); g.addColorStop(1, o.c2); ctx.strokeStyle = g; ctx.strokeRect(0, 0, o.w, o.h); break; }
+    case 21: { const R = o.w / 2 + 3, g = ctx.createRadialGradient(0, 0, R * .2, 0, 0, R); g.addColorStop(0, o.c); g.addColorStop(1, 'rgba(20,10,0,.1)'); ctx.scale(1, .6); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, R, 0, 6.2831853); ctx.fill('evenodd'); break; }
     case 13: ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(o.w, o.h); ctx.stroke(); ctx.setLineDash([]); break;
   }
   ctx.restore();
@@ -110,12 +118,12 @@ async function trace() {
   send('direct:\n' + l1.join('\n')); send('diff ' + d);
 }
 async function ptypes() {
-  for (let t = 0; t < 14; t++) { let wrong = 0, worst = 0, frames = 0;
+  for (let t = +(Q.get('t0') || 0); t < (Q.get('grad') ? 22 : 14); t++) { let wrong = 0, worst = 0, frames = 0, part = 0;
     for (let seed = 1; seed <= 12; seed++) {
-      const r = runScene(seed * 31337 + t, 20, t); frames += r.stats.recorded;
+      const r = runScene(seed * 31337 + t, 20, t); frames += r.stats.recorded; part += r.stats.partial;
       if (r.fails) { wrong++; for (const b of r.bad) worst = Math.max(worst, b.worst); }
     }
-    send('PTYPE ' + t + ' scenes with difference ' + wrong + '/12 worst level ' + worst);
+    send('PTYPE ' + t + ' scenes with difference ' + wrong + '/12 worst level ' + worst + ' partial ' + part + '/' + frames);
   }
 }
 async function main() { if (Q.get('ptypes')) { await ptypes(); send('__DONE__'); return; } if (Q.get('trace')) { await trace(); send('__DONE__'); return; } if (Q.get('one')) return one(); if (Q.get('types')) { await types(); send('__DONE__'); return; }
