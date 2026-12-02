@@ -43,8 +43,8 @@ function* prepare(env, {installActions=true,offline=()=>true}={}, attach, cement
   require('./network/resource-three-tier').protectSlotOverwrites(runtime,typeof wx==='undefined'?null:wx);
   const flags=typeof GameGlobal==='undefined'?{}:GameGlobal;
   const mode=flags.isIOSHighPerformanceModePlus===true?'高性能+':flags.isIOSHighPerformanceMode===true?'高性能':flags.isIOSHighPerformanceMode===false&&flags.isIOSHighPerformanceModePlus===false?'普通模式':'模式待确认';
-  const testLabel='R12-PF2-CLAUDE · 单人测试 · '+mode;
-  runtime.releaseLabel = 'R12-PF2-CLAUDE · 单人测试 · '+mode;
+  const testLabel='R12-PF3-CLAUDE · 单人测试 · '+mode;
+  runtime.releaseLabel = 'R12-PF3-CLAUDE · 单人测试 · '+mode;
   installPreparedAttach(function(game) {
     attach.call(this, game);
     const guide=()=>offline()&&game.operationGuideModeR13();
@@ -176,10 +176,11 @@ function* prepare(env, {installActions=true,offline=()=>true}={}, attach, cement
       ctx.save();
       try {
         ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
-        ctx.fillStyle = 'rgba(8,30,23,.78)'; ctx.fillRect(w / 2 - 100, y - 10, 200, 22);
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.font = 'bold 12px sans-serif'; ctx.fillStyle = '#f4e2aa';
-        ctx.fillText(runtime.nativeText(testLabel), w / 2, y + 1);
+        ctx.font = 'bold 12px sans-serif';
+        const label = runtime.nativeText(testLabel + (env.window.dirtyRedrawStateBN?.label() || '')), bw = Math.min(w - 8, Math.max(200, ctx.measureText(label).width + 16));
+        ctx.fillStyle = 'rgba(8,30,23,.78)'; ctx.fillRect(w / 2 - bw / 2, y - 10, bw, 22);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#f4e2aa';
+        ctx.fillText(label, w / 2, y + 1, w - 16);
       } finally { ctx.restore(); }
       return result;
     };

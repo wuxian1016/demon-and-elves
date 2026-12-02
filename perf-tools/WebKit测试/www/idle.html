@@ -1,0 +1,40 @@
+<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#000}canvas{display:block;width:390px;height:844px}</style><canvas id="c"></canvas><script>
+const Q = new URLSearchParams(location.search), send = (s) => { try { webkit.messageHandlers.log.postMessage(String(s)); } catch (e) {} };
+const c = document.getElementById('c'); c.width = 780; c.height = 1688; const x = c.getContext('2d');
+const layers = []; const mk = (a) => { const k = document.createElement('canvas'); k.width = 1036; k.height = 1944; const y = k.getContext('2d'); for (let i = 0; i < 4000; i++) { y.fillStyle = `rgba(${Math.random() * 255 | 0},${Math.random() * 255 | 0},${Math.random() * 255 | 0},${a})`; y.fillRect(Math.random() * 1036 | 0, Math.random() * 1944 | 0, 30, 30); } return k; };
+const mode = Q.get('mode') || 'none', n = +(Q.get('n') || 4); for (let i = 0; i < n; i++) layers.push(mk(i ? .5 : 1));
+let f = 0; const T0 = performance.now(); let started = false;
+async function main() {
+  const frames = +(Q.get('secs') || 16) * 60;
+  for (let i = 0; i < frames; i++) {
+    if (i === 180) { send('MEASURE_START'); await new Promise(r => setTimeout(r, 300)); }
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    if (mode === 'none') { x.fillStyle = i & 1 ? '#101010' : '#111111'; x.fillRect(0, 0, 1, 1); }
+    else if (mode === 'corners') { x.fillStyle = i & 1 ? '#101010' : '#111111'; x.fillRect(0, 0, 32, 32); x.fillRect(748, 1656, 32, 32); }
+    else if (mode === 'one') { x.fillStyle = i & 1 ? '#101010' : '#111111'; x.fillRect(300, 700, 32, 32); }
+    else if (mode === 'twonear') { x.fillStyle = i & 1 ? '#101010' : '#111111'; x.fillRect(300, 700, 32, 32); x.fillRect(340, 760, 32, 32); }
+    else if (mode === 'spread') { x.fillStyle = i & 1 ? '#101010' : '#111111'; for (let k = 0; k < 12; k++) x.fillRect((k * 61) % 740, (k * 137) % 1640, 32, 32); }
+    else if (mode.startsWith('clip')) { // like the layer: region clip, then full-screen calls replayed under it
+      x.save(); x.setTransform(1, 0, 0, 1, 0, 0); x.beginPath(); x.rect(300, 700, 64, 64); x.rect(480, 900, 32, 32);
+      if (mode !== 'clipnocorner') { x.rect(0, 0, 32, 32); x.rect(748, 1656, 32, 32); }
+      x.clip();
+      x.clearRect(0, 0, 780, 1688); if (mode !== 'clipsmall') { x.drawImage(layers[0], i % 8, 0, 780, 1688, 0, 0, 780, 1688); x.drawImage(layers[Math.min(1, layers.length - 1)], i % 8, 0, 780, 1688, 0, 0, 780, 1688); }
+      x.fillStyle = i & 1 ? '#101010' : '#111111'; x.fillRect(300, 700, 64, 64);
+      x.restore(); }
+    else if (mode === 'subrects') { // same picture as clip mode, but every full-screen call is cut to the dirty rectangles (no clip)
+      const rects = [[300, 700, 64, 64], [480, 900, 32, 32]]; if (Q.get('corners')) rects.push([0, 0, 32, 32], [748, 1656, 32, 32]);
+      for (const [rx, ry, rw, rh] of rects) { x.clearRect(rx, ry, rw, rh); x.drawImage(layers[0], rx + (i % 8), ry, rw, rh, rx, ry, rw, rh); x.drawImage(layers[1], rx + (i % 8), ry, rw, rh, rx, ry, rw, rh); }
+      x.fillStyle = i & 1 ? '#101010' : '#111111'; x.fillRect(300, 700, 64, 64); }
+    else if (mode === 'oneclip') { x.save(); x.beginPath(); x.rect(300, 700, 64, 64); x.clip(); x.clearRect(0, 0, 780, 1688); x.drawImage(layers[0], i % 8, 0, 780, 1688, 0, 0, 780, 1688); x.restore(); }
+    else if (mode === 'half') { x.fillStyle = i & 1 ? '#101010' : '#111111'; x.fillRect(0, 0, 780, 844); }
+    else if (mode === 'fill') { x.fillStyle = i & 1 ? '#101010' : '#111111'; x.fillRect(0, 0, 780, 1688); }
+    else if (mode === 'layers') { for (let k = 0; k < n; k++) x.drawImage(layers[k], (i % 8), 0, 780, 1688, 0, 0, 780, 1688); }
+    else if (mode === 'scaled') { for (let k = 0; k < n; k++) x.drawImage(layers[k], 3.3, (i % 8) * .7, 1000, 1700, 0, 0, 780, 1688); }
+    else if (mode === 'small') { for (let k = 0; k < n * 60; k++) x.drawImage(layers[0], 0, 0, 40, 60, (k * 37) % 740, (k * 53) % 1620, 40, 60); }
+    await new Promise(requestAnimationFrame);
+  }
+  send('MEASURE_END'); await new Promise(r => setTimeout(r, 300));
+  send('RESULT ' + JSON.stringify({ summary: { frames: frames - 180, tot: { mean: 16.67, p95: 0 } }, hashes: [] })); send('__DONE__');
+}
+main();
+</script>

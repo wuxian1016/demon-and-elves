@@ -1,0 +1,104 @@
+<!doctype html><meta charset="utf-8"><script>
+const send = (s) => { try { webkit.messageHandlers.log.postMessage(String(s)); } catch (e) {} };
+const Q = new URLSearchParams(location.search);
+const req = new XMLHttpRequest(); req.open('GET', '/redraw.js', false); req.send(); const module = { exports: {} }; new Function('module', 'exports', 'require', req.responseText)(module, module.exports, () => ({}));
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+function rng(seed) { let s = seed >>> 0; return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296); }
+// The same little program (ordinary calls mixed with calls the layer cannot represent: pixel reads/writes, clipping, gradients, shadows, resizes, a
+// source canvas changed after it was drawn, reading the main canvas, composite modes, errors) is run on a context with the layer and on a plain
+// one; pixels and every value the program read must agree after every frame.
+let W = 360, H = 480;
+function program(x, st, f, srcs, cv, log) {
+  const r = rng(f * 7919 + 13), col = () => `rgba(${r() * 255 | 0},${r() * 255 | 0},${r() * 255 | 0},${r() < .5 ? 1 : (r() * .8 + .1).toFixed(2)})`, R = (a, b) => a + r() * (b - a);
+  x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = 'source-over'; x.shadowBlur = 0; x.shadowColor = 'rgba(0,0,0,0)';
+  if (st.first || r() < .97) x.clearRect(0, 0, cv.width, cv.height);
+  x.fillStyle = '#284554'; x.fillRect(0, 0, cv.width, cv.height);
+  const n = st.limit || 26; const items = st.items;
+  for (let i = 0; i < n; i++) {
+    const it = items[i], dyn = i % 9 === 4; const dx = dyn ? Math.round(f * 2.5) : 0;
+    x.save();
+    x.translate(it.x + dx, it.y); if (it.rot) x.rotate(it.rot); if (it.sx) x.scale(it.sx, 1);
+    x.globalAlpha = it.a;
+    const k = it.k;
+    if (k === 0) { x.fillStyle = it.c; x.fillRect(0, 0, it.w, it.h); }
+    else if (k === 1) { x.strokeStyle = it.c; x.lineWidth = it.lw; x.strokeRect(0, 0, it.w, it.h); }
+    else if (k === 2) { x.imageSmoothingEnabled = it.sm; x.drawImage(srcs[it.s], 0, 0, it.w, it.h); }
+    else if (k === 3) { x.beginPath(); x.moveTo(0, 0); x.lineTo(it.w, 4); x.lineTo(it.w / 2, it.h); x.closePath(); x.fillStyle = it.c; x.fill(); }
+    else if (k === 4) { x.font = '16px sans-serif'; x.fillStyle = it.c; x.fillText('行' + (dyn ? f : i), 0, 12); log.push(x.measureText('等级' + f).width); }
+    else if (k === 5) { x.font = 'bold 18px sans-serif'; x.strokeStyle = it.c; x.lineWidth = 2; x.strokeText('N' + i, 0, 14, 60); }
+    else if (k === 6) { const g = x.createLinearGradient(0, 0, it.w, it.h); g.addColorStop(0, it.c); g.addColorStop(1, 'rgba(0,0,0,0)'); x.fillStyle = g; x.fillRect(0, 0, it.w, it.h); }
+    else if (k === 7) { x.beginPath(); x.arc(20, 20, 18, 0, 5); x.lineWidth = 3; x.strokeStyle = it.c; x.stroke(); }
+    else if (k === 8) { x.save(); x.beginPath(); x.rect(4, 4, it.w * .7, it.h * .7); x.clip(); x.fillStyle = it.c; x.fillRect(0, 0, it.w, it.h); x.restore(); }
+    else if (k === 9) { x.shadowColor = 'rgba(0,0,0,.7)'; x.shadowBlur = 5; x.fillStyle = it.c; if (window.TRACE) TRACE.push([x.shadowColor, x.shadowBlur, x.shadowOffsetX, x.globalAlpha, x.fillStyle, it]); x.fillRect(0, 0, it.w, it.h); x.shadowBlur = 0; x.shadowColor = 'rgba(0,0,0,0)'; }
+    else if (k === 10) { x.globalCompositeOperation = it.gco; x.drawImage(srcs[it.s], 0, 0, it.w, it.h); x.globalCompositeOperation = 'source-over'; }
+    x.restore();
+    const z = st.specials && i === 13 ? (f * 31 + 7) % 23 : -1;
+    if (z === 0) { const d = x.getImageData(5, 5, 4, 4).data; log.push([...d].join()); }
+    if (z === 1) { const q = x.createImageData(6, 6); q.data.fill(150); x.putImageData(q, 30, 30); }
+    if (z === 2) { const o = srcs[0].getContext('2d'); o.fillStyle = '#f0f'; o.fillRect((f * 3) % 20, 4, 5, 5); } // source changed after it may have been used
+    if (z === 3) { const o = srcs[1].getContext('2d'); o.drawImage(cv, 0, 0, 24, 32); x.drawImage(srcs[1], 200, 200, 24, 32); }
+    if (z === 4) { try { x.arc(5, 5, -3, 0, 1); } catch (e) { log.push(e.name); } }
+    if (z === 5) { x.globalCompositeOperation = 'copy'; x.fillStyle = '#0a0'; x.fillRect(300, 10, 30, 30); x.globalCompositeOperation = 'source-over'; }
+    if (z === 6) { const m = x.getTransform(); log.push([m.a, m.b, m.c, m.d, m.e, m.f].join()); }
+    if (z === 7) { x.save(); x.beginPath(); x.rect(10, 10, 100, 100); x.clip(); x.save(); x.beginPath(); x.arc(40, 40, 30, 0, 7); x.clip(); }
+    if (z === 8) { x.beginPath(); x.moveTo(5, 5); x.lineTo(50, 60); } // half-built path, then a flush-causing call, then stroke
+    if (z === 8) { const d = x.getImageData(1, 1, 1, 1).data; log.push(d[0]); x.lineTo(90, 8); x.lineWidth = 4; x.strokeStyle = '#fff'; x.stroke(); }
+    if (z === 9) { x.filter = 'none'; log.push(x.filter); }
+    if (z === 7) { x.fillStyle = '#fff'; x.fillRect(20, 20, 60, 60); x.restore(); x.restore(); }
+  }
+  log.push(x.fillStyle, x.font, x.globalAlpha, x.lineWidth);
+}
+function run(seed, frames, opt) {
+  const r = rng(seed), srcs = Array.from({ length: 4 }, () => { const c = mk(24, 32), x = c.getContext('2d'); for (let i = 0; i < 60; i++) { x.fillStyle = `rgba(${r() * 255 | 0},${r() * 255 | 0},${r() * 255 | 0},${r().toFixed(2)})`; x.fillRect(r() * 24 | 0, r() * 32 | 0, 5, 5); } return c; });
+  const items = Array.from({ length: 40 }, () => ({ k: r() * 11 | 0, x: r() * 300 | 0, y: r() * 420 | 0, w: 10 + r() * 70, h: 10 + r() * 60, c: `rgba(${r() * 255 | 0},${r() * 255 | 0},${r() * 255 | 0},${r() < .5 ? 1 : .6})`, lw: 1 + r() * 4, rot: r() < .2 ? r() * 2 - 1 : 0, sx: r() < .2 ? 1.5 : 0, a: r() < .5 ? 1 : .6, sm: r() < .5, s: r() * 4 | 0, gco: ['lighter', 'multiply', 'screen'][r() * 3 | 0] }));
+  if (Q.get('kinds')) { const al = Q.get('kinds').split(',').map(Number); items.forEach((it) => { if (!al.includes(it.k)) it.k = al[0]; }); }
+  if (opt.safe) items.forEach((it) => { if (it.k === 6 || it.k === 8 || it.k === 9) it.k = 0; });
+  W = 360; H = 480;
+  const A = mk(W, H), B = mk(W, H), xa = A.getContext('2d'), xb = B.getContext('2d');
+  const core = module.exports.createCore(xa, mk, { cell: 32, noCool: true }); core.track(Object.getPrototypeOf(xa)); core.trackSize(); core.install();
+  const sta = { items, first: true, specials: !opt.safe && opt.sp }, stb = { items, first: true, specials: !opt.safe && opt.sp };
+  let bad = 0, worst = 0, first = null;
+  for (let f = 0; f < frames; f++) {
+    // each source canvas gets its own copy per side, so that a mutation is applied equally
+    if (opt.resize && f % 11 === 10) { const w = 330 + (f * 7) % 60, h = 450 + (f * 5) % 50; A.width = w; A.height = h; B.width = w; B.height = h; }
+    const sa = opt.sharedSrc ? srcs : srcs, la = [], lb = [];
+    // run on the layer, with sources cloned so both sides start equal
+    const clone = (c) => { const q = mk(c.width, c.height); q.getContext('2d').drawImage(c, 0, 0); return q; };
+    const s2 = srcs.map(clone), s1 = srcs.map(clone);
+    if (!opt.sharedSrc) { /* same clones for the layer frames as for the plain frame */ }
+    core.begin(); try { program(xa, sta, f, s1, A, la); } finally { core.end(); }
+    program(xb, stb, f, s2, B, lb);
+    sta.first = stb.first = false;
+    const da = xa.getImageData(0, 0, A.width, A.height).data, db = xb.getImageData(0, 0, B.width, B.height).data;
+    let d = 0, w = 0, fp = null; for (let i = 0; i < da.length; i++) if (da[i] !== db[i]) { d++; w = Math.max(w, Math.abs(da[i] - db[i])); if (!fp) fp = [(i / 4 | 0) % A.width, i / 4 / A.width | 0]; }
+    const same = JSON.stringify(la) === JSON.stringify(lb);
+    if (d || !same) { bad++; worst = Math.max(worst, w); if (!first) first = { f, d, w, fp, values: same ? 'same' : JSON.stringify([la, lb]).slice(0, 300) }; }
+  }
+  return { bad, worst, first, stats: core.stats };
+}
+async function prefix() {
+  const seed = +(Q.get('seed') || 1);
+  for (let m = 1; m <= 26; m++) {
+    const r = rng(seed), srcs = Array.from({ length: 4 }, () => { const c = mk(24, 32), x = c.getContext('2d'); for (let i = 0; i < 60; i++) { x.fillStyle = `rgba(${r() * 255 | 0},${r() * 255 | 0},${r() * 255 | 0},${r().toFixed(2)})`; x.fillRect(r() * 24 | 0, r() * 32 | 0, 5, 5); } return c; });
+    const items = Array.from({ length: 40 }, () => ({ k: r() * 11 | 0, x: r() * 300 | 0, y: r() * 420 | 0, w: 10 + r() * 70, h: 10 + r() * 60, c: `rgba(${r() * 255 | 0},${r() * 255 | 0},${r() * 255 | 0},${r() < .5 ? 1 : .6})`, lw: 1 + r() * 4, rot: r() < .2 ? r() * 2 - 1 : 0, sx: r() < .2 ? 1.5 : 0, a: r() < .5 ? 1 : .6, sm: r() < .5, s: r() * 4 | 0, gco: ['lighter', 'multiply', 'screen'][r() * 3 | 0] }));
+    if (Q.get('kinds')) { const al = Q.get('kinds').split(',').map(Number); items.forEach((it) => { if (!al.includes(it.k)) it.k = al[0]; }); }
+    const A = mk(W, H), B = mk(W, H), xa = A.getContext('2d'), xb = B.getContext('2d'); const core = module.exports.createCore(xa, mk, {}); core.install();
+    const la = [], lb = [], st = { items, first: true, limit: m };
+    const st2 = Object.assign({}, st); window.TRACE = []; core.begin(); program(xa, st, 0, srcs, A, la); core.end(); const t1 = window.TRACE; window.TRACE = []; st2.first = true; program(xb, st2, 0, srcs, B, lb); const t2 = window.TRACE; window.TRACE = null; if (m === 4) send('TRACE ' + JSON.stringify(t1) + '  ||  ' + JSON.stringify(t2) + ' items ' + JSON.stringify(items.slice(0, 4)));
+    const da = xa.getImageData(0, 0, W, H).data, db = xb.getImageData(0, 0, W, H).data; let d = 0, w = 0; for (let i = 0; i < da.length; i++) if (da[i] !== db[i]) { d++; w = Math.max(w, Math.abs(da[i] - db[i])); }
+    if (d) { let bx0=1e9,by0=1e9,bx1=-1,by1=-1; const samp=[]; for (let i = 0; i < da.length; i += 4) if (da[i] !== db[i] || da[i+1] !== db[i+1] || da[i+2] !== db[i+2] || da[i+3] !== db[i+3]) { const X=(i/4)%W, Y=(i/4/W)|0; bx0=Math.min(bx0,X); by0=Math.min(by0,Y); bx1=Math.max(bx1,X); by1=Math.max(by1,Y); if (samp.length < 6) samp.push([X,Y,[da[i],da[i+1],da[i+2],da[i+3]],[db[i],db[i+1],db[i+2],db[i+3]]]); } send('BOX '+[bx0,by0,bx1,by1]+' '+JSON.stringify(samp)); send('FIRST at item ' + (m - 1) + ' diff ' + d + ' worst ' + w + ' ' + JSON.stringify(items[m - 1])); break; }
+  }
+  send('__DONE__');
+}
+async function main() { if (Q.get('prefix')) return prefix();
+  const N = +(Q.get('n') || 30), F = +(Q.get('f') || 60);
+  for (const [name, opt] of [['safe ops', { safe: true }], ['all ops', {}], ['specials', { sp: true }], ['resize', { resize: true }], ['specials+resize', { sp: true, resize: true }]]) {
+    if (Q.get('only') && !name.startsWith(Q.get('only'))) continue;
+    let bad = 0, worst = 0, first = null; const agg = { partial: 0, recorded: 0, full: 0, skipped: 0 }; const reasons = {};
+    for (let s = 1; s <= N; s++) { const r = run(s * 104729, F, opt); if (r.bad) { bad++; worst = Math.max(worst, r.worst); if (!first) first = Object.assign({ seed: s }, r.first); } for (const k in agg) agg[k] += r.stats[k] || 0; for (const k in r.stats.reasons) reasons[k] = (reasons[k] || 0) + r.stats.reasons[k]; await new Promise((q) => setTimeout(q, 0)); }
+    send(name + ': scenes ' + N + ' with a difference ' + bad + ' worst ' + worst + ' | ' + JSON.stringify(agg) + ' ' + JSON.stringify(reasons) + (first ? ' FIRST ' + JSON.stringify(first) : ''));
+  }
+  send('__DONE__');
+}
+main().catch((e) => { send('ERR ' + (e.stack || e)); send('__DONE__'); });
+</script>

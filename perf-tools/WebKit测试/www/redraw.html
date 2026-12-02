@@ -1,0 +1,150 @@
+<!doctype html><meta charset="utf-8"><script>
+const send = (s) => window.webkit.messageHandlers.log.postMessage(String(s));
+const Q = new URLSearchParams(location.search);
+const module = { exports: {} };
+</script><script>
+(function () { const req = new XMLHttpRequest(); req.open('GET', 'redraw.js', false); req.send(); new Function('module', 'exports', 'require', req.responseText)(module, module.exports, () => ({})); })();
+const mkC = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+const createDirty = (rc, o) => { const core = module.exports.createCore(rc, mkC, Object.assign({ noCool: true }, o || {})); return { trackOffscreen() { core.track(Object.getPrototypeOf(rc)); }, install: core.install, begin(r) { return r ? core.begin() : false; }, end: core.end, invalidate: core.invalidate, stats: core.stats, core }; };
+
+// Random-scene test: the same random draw list is drawn (a) through the dirty layer and (b) straight onto a reference canvas, and compared pixel for pixel.
+const createCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+const W = +(Q.get('w') || 220), H = +(Q.get('h') || 260), OPN = +(Q.get('opn') || 0), NOGRAD = Q.get('nograd');
+function rng(seed) { let s = seed >>> 0; return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296); }
+function tile(rand, w, h) { const c = createCanvas(w, h), x = c.getContext('2d'); for (let i = 0; i < w * h / 6; i++) { x.fillStyle = `rgba(${rand() * 255 | 0},${rand() * 255 | 0},${rand() * 255 | 0},${(rand() * .8 + .1).toFixed(2)})`; x.fillRect(rand() * w | 0, rand() * h | 0, 3 + rand() * 5 | 0, 3 + rand() * 5 | 0); } return c; }
+function makeOps(rand, tiles) {
+  const n = OPN ? OPN : 12 + rand() * 24 | 0, ops = [];
+  for (let i = 0; i < n; i++) ops.push(randomOp(rand, tiles));
+  return ops;
+}
+const FLG = new URLSearchParams(location.search).get('fl') || '';
+function randomOp(rand, tiles) { const o = randomOp0(rand, tiles); if (NOGRAD && o.t === 10) o.t = 3; if (FLG.includes('A')) o.a = 1; if (FLG.includes('R')) { o.rot = 0; o.sx = o.sy = 1; } if (FLG.includes('B')) o.blur = 0; if (FLG.includes('C')) o.clip = false; if (FLG.includes('G')) o.gco = 'source-over'; if (FLG.includes('I')) { o.x = Math.round(o.x); o.y = Math.round(o.y); } if (FLG.includes('N')) { o.c = o.c.replace(/,[\d.]+\)$/, ',1)'); o.c2 = o.c2.replace(/,[\d.]+\)$/, ',1)'); } return o; }
+function randomOp0(rand, tiles) {
+  const R = (a, b) => a + rand() * (b - a), col = () => `rgba(${rand() * 255 | 0},${rand() * 255 | 0},${rand() * 255 | 0},${(rand() < .4 ? 1 : R(.15, .9)).toFixed(2)})`;
+  const o = { t: rand() * 14 | 0, x: R(-30, W), y: R(-30, H), w: R(4, 90), h: R(4, 90), c: col(), c2: col(), a: rand() < .5 ? 1 : R(.2, .95), rot: rand() < .3 ? R(-1, 1) : 0, sx: rand() < .2 ? R(.6, 1.7) : 1, sy: rand() < .2 ? R(.6, 1.7) : 1, lw: R(.5, 7), join: ['miter', 'round', 'bevel'][rand() * 3 | 0], cap: ['butt', 'round', 'square'][rand() * 3 | 0], txt: 'A' + (rand() * 999 | 0) + ['战', 'x', '金币'][rand() * 3 | 0], fs: R(8, 34) | 0, al: ['left', 'center', 'right', 'start', 'end'][rand() * 5 | 0], bl: ['top', 'middle', 'alphabetic', 'bottom', 'hanging', 'ideographic'][rand() * 6 | 0], blur: rand() < .15 ? R(1, 9) : 0, shx: R(-6, 6), img: rand() * tiles.length | 0, smooth: rand() < .5, gco: rand() < .1 ? ['lighter', 'multiply', 'screen', 'overlay'][rand() * 4 | 0] : 'source-over', clip: rand() < .15, pts: Array.from({ length: 3 + (rand() * 5 | 0) }, () => [R(-20, 40), R(-20, 40)]) };
+  return o;
+}
+function drawOp(ctx, o, tiles) {
+  ctx.save();
+  ctx.globalAlpha = o.a; ctx.globalCompositeOperation = o.gco; ctx.imageSmoothingEnabled = o.smooth;
+  ctx.translate(o.x, o.y); if (o.rot) ctx.rotate(o.rot); if (o.sx !== 1 || o.sy !== 1) ctx.scale(o.sx, o.sy);
+  if (o.blur) { ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = o.blur; ctx.shadowOffsetX = o.shx; ctx.shadowOffsetY = 2; }
+  if (o.clip) { ctx.beginPath(); ctx.rect(0, 0, o.w * .8, o.h * .8); ctx.clip(); }
+  ctx.fillStyle = o.c; ctx.strokeStyle = o.c2; ctx.lineWidth = o.lw; ctx.lineJoin = o.join; ctx.lineCap = o.cap;
+  switch (o.t) {
+    case 0: ctx.fillRect(0, 0, o.w, o.h); break;
+    case 1: ctx.strokeRect(0, 0, o.w, o.h); break;
+    case 2: ctx.drawImage(tiles[o.img], 0, 0); break;
+    case 3: ctx.drawImage(tiles[o.img], 0, 0, o.w, o.h); break;
+    case 4: ctx.drawImage(tiles[o.img], 4, 4, 18, 18, 0, 0, o.w, o.h); break;
+    case 5: ctx.font = `${o.fs % 2 ? 'bold ' : ''}${o.fs}px sans-serif`; ctx.textAlign = o.al; ctx.textBaseline = o.bl; ctx.fillText(o.txt, 0, 0); break;
+    case 6: ctx.font = `${o.fs}px sans-serif`; ctx.textAlign = o.al; ctx.textBaseline = o.bl; ctx.strokeText(o.txt, 0, 0, 80); break;
+    case 7: ctx.beginPath(); ctx.moveTo(o.pts[0][0], o.pts[0][1]); for (const p of o.pts) ctx.lineTo(p[0], p[1]); ctx.closePath(); ctx.fill(); break;
+    case 8: ctx.beginPath(); ctx.moveTo(o.pts[0][0], o.pts[0][1]); for (const p of o.pts) ctx.lineTo(p[0], p[1]); ctx.stroke(); break;
+    case 9: ctx.beginPath(); ctx.arc(10, 10, Math.abs(o.w) / 3 + 2, 0, 2 + o.rot); ctx.stroke(); ctx.fill('evenodd'); break;
+    case 10: { const g = ctx.createLinearGradient(0, 0, o.w, o.h); g.addColorStop(0, o.c); g.addColorStop(1, o.c2); ctx.fillStyle = g; ctx.fillRect(0, 0, o.w, o.h); break; }
+    case 11: ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(o.w, 0, o.w, o.h); ctx.bezierCurveTo(0, o.h, 10, 30, 0, o.h / 2); ctx.stroke(); break;
+    case 12: ctx.beginPath(); ctx.ellipse(8, 8, 14, 9, 0.4, 0, 5); ctx.fill(); break;
+    case 13: ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(o.w, o.h); ctx.stroke(); ctx.setLineDash([]); break;
+  }
+  ctx.restore();
+}
+function frame(ctx, ops, tiles) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.clearRect(0, 0, W, H); ctx.fillStyle = '#203020'; ctx.fillRect(0, 0, W, H); for (const o of ops) drawOp(ctx, o, tiles); }
+function run(seed, frames, withOff) {
+  const rand = rng(seed), tiles = Array.from({ length: 6 }, () => tile(rand, 24 + rand() * 40 | 0, 24 + rand() * 40 | 0));
+  const main = createCanvas(W, H), rc = main.getContext('2d'), ref = createCanvas(W, H), rx = ref.getContext('2d');
+  const D = createDirty(rc, { cell: 16, fullFraction: withOff ? .6 : .75 }); D.trackOffscreen(); D.install();
+  let ops = makeOps(rand, tiles); let fails = 0, bad = [];
+  for (let f = 0; f < frames; f++) {
+    // mutate a few ops, sometimes reorder / insert / remove / change a tile's content
+    const nmut = rand() * +(Q.get('nm') || 4) | 0;
+    for (let k = 0; k < nmut && ops.length; k++) { const i = rand() * ops.length | 0, o = ops[i], r = rand(); if (r < .3) { o.x += rand() * 30 - 15; o.y += rand() * 30 - 15; } else if (r < .5) { o.txt = 'T' + (rand() * 99 | 0); } else if (r < .6) { o.c = `rgba(${rand() * 255 | 0},90,${rand() * 255 | 0},.7)`; } else if (r < .7) { ops.splice(i, 1); } else if (r < .8) { ops.splice(i, 0, randomOp(rand, tiles)); } else if (r < .9) { const j = rand() * ops.length | 0; [ops[i], ops[j]] = [ops[j], ops[i]]; } else { const t = tiles[rand() * tiles.length | 0].getContext('2d'); t.fillStyle = '#f0f'; t.fillRect(rand() * 20 | 0, rand() * 20 | 0, 4, 4); } }
+    if (withOff && rand() < .03) D.invalidate();
+    D.begin(true); frame(rc, ops, tiles); D.end();
+    frame(rx, ops, tiles);
+    const a = rc.getImageData(0, 0, W, H).data, b = rx.getImageData(0, 0, W, H).data;
+    // (rc.getImageData is an override; use the raw data)
+    let diff = 0, first = null; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2] || a[i + 3] !== b[i + 3]) { diff++; if (!first) first = [(i / 4) % W, (i / 4 / W) | 0, [a[i], a[i + 1], a[i + 2], a[i + 3]], [b[i], b[i + 1], b[i + 2], b[i + 3]]]; }
+    if (diff) { fails++; if (bad.length < 3) bad.push({ f, diff, first }); }
+  }
+  return { fails, bad, stats: D.stats };
+}
+
+async function types() {
+  for (let t = 0; t < 14; t++) { let wrong = 0, worst = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const rand = rng(seed * 104729 + t), tiles = Array.from({ length: 6 }, () => tile(rand, 30, 30)); const o = randomOp(rand, tiles); o.t = t;
+      const FL = Q.get('fl') || ''; if (FL.includes('A')) o.a = 1; if (FL.includes('R')) { o.rot = 0; o.sx = o.sy = 1; } if (FL.includes('B')) o.blur = 0; if (FL.includes('C')) o.clip = false; if (FL.includes('G')) o.gco = 'source-over'; if (FL.includes('I')) { o.x = Math.round(o.x); o.y = Math.round(o.y); }
+      const main = createCanvas(W, H), rc = main.getContext('2d'), ref = createCanvas(W, H), rx = ref.getContext('2d'); const D = createDirty(rc, { cell: 16 }); D.trackOffscreen(); D.install();
+      D.begin(true); frame(rc, [o], tiles); D.end(); frame(rx, [o], tiles);
+      const a = rc.getImageData(0, 0, W, H).data, b = rx.getImageData(0, 0, W, H).data; let d = 0;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) { d++; worst = Math.max(worst, Math.abs(a[i] - b[i])); } if (d) wrong++;
+    }
+    send('TYPE ' + t + ' scenes with difference ' + wrong + '/40 worst level ' + worst);
+  }
+}
+async function one() {
+  const t = +Q.get('t'), seed0 = +(Q.get('seed') || 1);
+  for (let seed = seed0; seed < seed0 + 60; seed++) {
+    const rand = rng(seed * 104729 + t), tiles = Array.from({ length: 6 }, () => tile(rand, 30, 30)); const o = randomOp(rand, tiles); o.t = t;
+    const FL = Q.get('fl') || ''; if (FL.includes('A')) o.a = 1; if (FL.includes('R')) { o.rot = 0; o.sx = o.sy = 1; } if (FL.includes('B')) o.blur = 0; if (FL.includes('C')) o.clip = false; if (FL.includes('G')) o.gco = 'source-over'; if (FL.includes('I')) { o.x = Math.round(o.x); o.y = Math.round(o.y); }
+    const mk = (useDirty) => { const c = createCanvas(W, H), x = c.getContext('2d'); let D = null; if (useDirty) { D = createDirty(x, { cell: 16 }); D.install(); D.begin(true); } frame(x, [o], tiles); if (D) D.end(); return x.getImageData(0, 0, W, H).data; };
+    const b = mk(false), a = mk(true), a2 = mk(false);
+    let d = 0, d2 = 0, list = []; for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) { d++; if (list.length < 3) list.push([((i / 4) | 0) % W, ((i / 4) / W) | 0, i % 4, b[i], a[i]]); } if (a2[i] !== b[i]) d2++; }
+    if (d) { send('ONE t' + t + ' seed ' + seed + ' diff ' + d + ' (reference vs itself ' + d2 + ') op ' + JSON.stringify({ x: o.x, y: o.y, lw: o.lw, join: o.join, cap: o.cap, rot: o.rot, sx: o.sx, sy: o.sy, n: o.pts.length }) + ' first ' + JSON.stringify(list)); break; }
+  }
+  send('__DONE__');
+}
+async function trace() {
+  const t = +Q.get('t'), seed = +(Q.get('seed') || 1), FL = Q.get('fl') || '';
+  const rand = rng(seed * 104729 + t), tiles = Array.from({ length: 6 }, () => tile(rand, 30, 30)); const o = randomOp(rand, tiles); o.t = t;
+  if (FL.includes('A')) o.a = 1; if (FL.includes('R')) { o.rot = 0; o.sx = o.sy = 1; } if (FL.includes('B')) o.blur = 0; if (FL.includes('C')) o.clip = false; if (FL.includes('G')) o.gco = 'source-over'; if (FL.includes('I')) { o.x = Math.round(o.x); o.y = Math.round(o.y); }
+  const logCalls = (x) => { const P = Object.getPrototypeOf(x), out = []; for (const n of ['stroke', 'fill', 'fillRect', 'drawImage', 'setTransform', 'translate', 'rotate', 'scale', 'moveTo', 'lineTo', 'arc', 'clip', 'save', 'restore', 'setLineDash']) { const f = P[n]; if (!f) continue; x[n] = function (...a) { if (n === 'stroke' || n === 'fill' || n === 'fillRect') out.push(n + ' | ' + JSON.stringify({ tf: (() => { const m = P.getTransform.call(x); return [m.a, m.b, m.c, m.d, m.e, m.f]; })(), lw: x.lineWidth, lj: x.lineJoin, lc: x.lineCap, ml: x.miterLimit, ga: x.globalAlpha, ss: String(x.strokeStyle), fs: String(x.fillStyle), dash: x.getLineDash() }) + ' ' + JSON.stringify(a)); else out.push(n + JSON.stringify(a)); return f.apply(x, a); }; } return out; };
+  // direct
+  const c1 = createCanvas(W, H), x1 = c1.getContext('2d'), l1 = logCalls(x1); frame(x1, [o], tiles); const ref = x1.getImageData(0, 0, W, H).data;
+  // through the dirty layer: the layer is installed first, then its own replay calls are logged by wrapping natives after install
+  const c2 = createCanvas(W, H), x2 = c2.getContext('2d'); const D = createDirty(x2, { cell: 16 }); D.install(); D.begin(true); frame(x2, [o], tiles);
+  const P = Object.getPrototypeOf(x2), l2 = []; const orig = {}; for (const n of ['stroke', 'fill', 'fillRect', 'setTransform', 'moveTo', 'lineTo', 'arc', 'clip', 'save', 'restore', 'setLineDash', 'clearRect', 'beginPath', 'drawImage']) { orig[n] = P[n]; }
+  D.end();
+  const got = x2.getImageData(0, 0, W, H).data; let d = 0; for (let i = 0; i < got.length; i++) if (got[i] !== ref[i]) d++;
+  send('direct:\n' + l1.join('\n')); send('diff ' + d);
+}
+async function ptypes() {
+  for (let t = 0; t < 14; t++) { let wrong = 0, worst = 0, frames = 0;
+    for (let seed = 1; seed <= 12; seed++) {
+      const r = runScene(seed * 31337 + t, 20, t); frames += r.stats.recorded;
+      if (r.fails) { wrong++; for (const b of r.bad) worst = Math.max(worst, b.worst); }
+    }
+    send('PTYPE ' + t + ' scenes with difference ' + wrong + '/12 worst level ' + worst);
+  }
+}
+async function main() { if (Q.get('ptypes')) { await ptypes(); send('__DONE__'); return; } if (Q.get('trace')) { await trace(); send('__DONE__'); return; } if (Q.get('one')) return one(); if (Q.get('types')) { await types(); send('__DONE__'); return; }
+  const seeds = +(Q.get('n') || 30), frames = +(Q.get('f') || 20), only = Q.get('t') === null ? -1 : +Q.get('t');
+  let failed = 0, total = 0, agg = { partial: 0, full: 0, skip: 0, rec: 0 }; const worst = {};
+  for (let s = 1; s <= seeds; s++) {
+    const r = runScene(s * 7919, frames, only);
+    total++; agg.partial += r.stats.partial; agg.full += r.stats.full; agg.skip += r.stats.skipped; agg.rec += r.stats.recorded;
+    if (r.fails) { failed++; if (failed <= 3) send('FAIL seed ' + s + ' wrong frames ' + r.fails + ' ' + JSON.stringify(r.bad) + ' ' + JSON.stringify(r.stats.reasons)); }
+    if (s % 5 === 0) await new Promise(r => setTimeout(r, 0));
+  }
+  send('DONE scenes ' + total + ' with differences ' + failed + ' | recorded ' + agg.rec + ' partial ' + agg.partial + ' full ' + agg.full + ' skipped ' + agg.skip);
+  send('__DONE__');
+}
+function runScene(seed, frames, only) {
+  const rand = rng(seed), tiles = Array.from({ length: 6 }, () => tile(rand, 24 + rand() * 40 | 0, 24 + rand() * 40 | 0));
+  const main = createCanvas(W, H), rc = main.getContext('2d'), ref = createCanvas(W, H), rx = ref.getContext('2d');
+  const D = createDirty(rc, { cell: 16 }); D.trackOffscreen(); D.install();
+  let ops = makeOps(rand, tiles); if (only >= 0) ops.forEach(o => { o.t = only; });
+  let fails = 0, bad = [];
+  for (let f = 0; f < frames; f++) {
+    const nmut = rand() * +(Q.get('nm') || 4) | 0;
+    for (let k = 0; k < nmut && ops.length; k++) { const i = rand() * ops.length | 0, o = ops[i], r = rand(); if (r < .3) { o.x += rand() * 30 - 15; o.y += rand() * 30 - 15; } else if (r < .5) o.txt = 'T' + (rand() * 99 | 0); else if (r < .6) o.c = `rgba(${rand() * 255 | 0},90,${rand() * 255 | 0},.7)`; else if (r < .7) ops.splice(i, 1); else if (r < .8) ops.splice(i, 0, randomOp(rand, tiles)); else if (r < .9) { const j = rand() * ops.length | 0; [ops[i], ops[j]] = [ops[j], ops[i]]; } else { const x = tiles[rand() * tiles.length | 0].getContext('2d'); x.fillStyle = '#f0f'; x.fillRect(rand() * 20 | 0, rand() * 20 | 0, 4, 4); } if (only >= 0) ops.forEach(q => { q.t = only; }); }
+    D.begin(true); frame(rc, ops, tiles); D.end(); frame(rx, ops, tiles);
+    const a = rx.getImageData(0, 0, W, H).data; const b = rc.getImageData(0, 0, W, H).data; let diff = 0, first = null, wl = 0;
+    for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i+1] !== b[i+1] || a[i+2] !== b[i+2] || a[i+3] !== b[i+3]) { diff++; const l = Math.max(Math.abs(a[i]-b[i]), Math.abs(a[i+1]-b[i+1]), Math.abs(a[i+2]-b[i+2]), Math.abs(a[i+3]-b[i+3])); wl = Math.max(wl, l); if (!first) first = [(i / 4) % W, (i / 4 / W) | 0, [b[i], b[i+1], b[i+2], b[i+3]], [a[i], a[i+1], a[i+2], a[i+3]]]; }
+    if (diff) { fails++; if (bad.length < 2) bad.push({ f, diff, worst: wl, first }); }
+  }
+  return { fails, bad, stats: D.stats };
+}
+main().catch(e => { send('ERR ' + (e.stack || e)); send('__DONE__'); });
+</script>

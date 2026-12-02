@@ -1,0 +1,2 @@
+late         t1    GPUproc 0.98 ms 0.38 mJ | web 3.07 ms 1.22 mJ | total 1.60 mJ/frame = 96 mW | frame mean 16.64 p95 17.90 ms
+late         pf3   GPUproc 0.93 ms 0.43 mJ | web 2.95 ms 1.33 mJ | total 1.77 mJ/frame = 106 mW | frame mean 16.64 p95 18.04 ms

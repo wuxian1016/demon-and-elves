@@ -19,9 +19,11 @@
     send('home ready ' + Math.round(performance.now() - t0) + ' ms');
     // set test switches only after start-up: touching host.env() earlier loads runtime.js early and shifts the game clock origin
     if (Q.tint) host.env().window.tintBlitModeBN = Q.tint;
+    if (Q.sparse) host.env().window.sparseLayerBlitBN = true;
     if (Q.realprobe) { const Wn = host.env().window; let f = Wn.tintProbeBN; Object.defineProperty(Wn, 'tintProbeBN', { configurable: true, get: () => f && (() => host.realClock(f)), set: (v) => { f = v; } }); }
     if (DET && Q.homeframes) { for (let k = 0; k < +Q.homeframes; k++) { host.advance(16.667); host.frame(); await host.flush(); } send('home frames ' + Q.homeframes + ' probe=' + JSON.stringify(host.env().window.screenTintStateBN?.probeLog?.() || null)); }
     const g = host.env().window.game;
+    if (Q.dumphome) { for (let k = 0; k < +Q.dumphome; k++) { host.advance(16.667); host.frame(); await host.flush(); } send('DUMPHOME ' + host.mainCanvas.toDataURL('image/png')); send('HOMELABEL ' + JSON.stringify({ redraw: host.env().window.dirtyRedrawStateBN && host.env().window.dirtyRedrawStateBN.label(), state: host.env().window.dirtyRedrawStateBN && host.env().window.dirtyRedrawStateBN.state(), mode: host.env().window.screenTintStateBN.mode() })); send('__DONE__'); return; }
     const T = { u: 0, d: 0 };
     { const u = g.update, d = g.draw; g.update = function (...a) { const t = performance.now(); try { return u.apply(this, a); } finally { T.u += performance.now() - t; } }; g.draw = function (...a) { const t = performance.now(); try { return d.apply(this, a); } finally { T.d += performance.now() - t; } }; }
     if (DET) { for (let k = 0; k < 200000 && !g.homeOptionsReadyBN; k++) { host.advance(16.667); host.frame(); await host.flush(); } }
@@ -45,6 +47,18 @@
     clearBlockers();
     send('match started ' + Math.round(performance.now() - t0) + ' ms, difficulty=' + g.trollDifficulty);
     const ctx = host.mainCanvas.getContext('2d');
+    let D1 = null;
+    if (Q.d1) {
+      const req = new XMLHttpRequest(); req.open('GET', Q.d1mode === 'prefix' ? '/dirty_px.js' : '/dirty.js', false); req.send(); const mod = { exports: {} }; new Function('module', 'exports', 'require', req.responseText)(mod, mod.exports, () => ({}));
+      D1 = mod.exports(ctx, { mode: Q.d1mode || 'cells', makeCanvas: (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }, cell: +(Q.d1cell || 32), maxRects: +(Q.d1rects || 160), fullFraction: +(Q.d1full || 0.6), verify: !!Q.d1verify, prefix: !!Q.d1prefix, dumpMiss: +(Q.d1dump || 0), log: send, onFlush: Q.d1flushlog ? (r) => send('D1FLUSH ' + r + ' @ ' + (new Error().stack || '').split('\n').slice(2, 12).map(x => (x.split('@')[0] || '?')).filter(Boolean).join('<')) : null });
+      D1.trackOffscreen(); D1.install();
+      const dd = g.draw; let camKey = null;
+      g.draw = function (...a) {
+        D1.begin(true);
+        try { return dd.apply(this, a); } finally { D1.end(); }
+      };
+      window.D1 = D1;
+    }
     if (Q.ff) {
       // fast-forward with update only (no drawing), like the Node profiler's updateOnly
       const steps = Math.round(+Q.ff * 60);
@@ -200,6 +214,11 @@
       const sctx = L.getContext('2d'); res.layerAttrs = JSON.stringify(sctx.getContextAttributes ? sctx.getContextAttributes() : {}); res.mainAttrs = JSON.stringify(ctx.getContextAttributes ? ctx.getContextAttributes() : {});
       send('BENCH ' + JSON.stringify(res));
     }
+    const xlspy = new Map(); if (Q.xlspy) { const CP = CanvasRenderingContext2D.prototype, di = CP.drawImage; let depth = 0; CP.drawImage = function (img, ...a) { if (this.canvas === host.mainCanvas && depth === 0 && xlOn) { const m = this.getTransform(); let dw, dh, sw, sh; if (a.length === 2) { dw = img.width; dh = img.height; } else if (a.length === 4) { dw = a[2]; dh = a[3]; } else { dw = a[6]; dh = a[7]; sw = a[2]; sh = a[3]; } const pw = Math.abs(dw * m.a), ph = Math.abs(dh * m.d), area = pw * ph, full = host.mainCanvas.width * host.mainCanvas.height; const cls = area > full * 0.4 ? 'XL' : area > full * 0.04 ? 'L' : null; if (cls) { const st = (new Error().stack || '').split('\n').slice(1, 9).map(x => (x.split('@')[0] || '?')).filter(Boolean).join('<'); const k = cls + ' ' + img.width + 'x' + img.height + ' -> ' + Math.round(pw) + 'x' + Math.round(ph) + ' ' + st.slice(0, 170); const e = xlspy.get(k) || [0]; e[0]++; xlspy.set(k, e); } } depth++; try { return di.call(this, img, ...a); } finally { depth--; } }; }
+    let xlOn = false;
+    const census = {}; if (Q.census) { const mc = host.mainCanvas.getContext('2d'); const P = Object.getPrototypeOf(mc); const seen = (k) => { census[k] = (census[k] || 0) + 1; };
+      for (const n of Object.getOwnPropertyNames(P)) { const de = Object.getOwnPropertyDescriptor(P, n); if (de && typeof de.value === 'function') { const f = de.value; mc[n] = function (...a) { if (cenOn) seen(n + '()'); return f.apply(this, a); }; } else if (de && de.set) { Object.defineProperty(mc, n, { configurable: true, get() { return de.get.call(this); }, set(v) { if (cenOn) { seen(n + '='); if (n === 'globalCompositeOperation' || n === 'filter' || n === 'direction') seen(n + ':' + String(v).slice(0, 30)); } de.set.call(this, v); } }); } } }
+    let cenOn = false;
     const hashes = []; const PIX = +(Q.pixhash || 0); const tintCalls = {};
     { const W = host.env().window; const f = W.screenTintBN; if (f) W.screenTintBN = function (c, s, w, h) { const r = f.call(this, c, s, w, h); const e = tintCalls[s] || (tintCalls[s] = [0, 0]); e[0]++; if (r) e[1]++; return r; }; }
     const fnv = (data) => { let h1 = 0x811c9dc5 | 0, h2 = 0x01000193 | 0; for (let k = 0; k < data.length; k += 4) { const v = data[k] | (data[k + 1] << 8) | (data[k + 2] << 16) | (data[k + 3] << 24); h1 = Math.imul(h1 ^ v, 0x01000193); h2 = Math.imul(h2 + v, 0x5bd1e995) ^ (h2 >>> 13); } return (h1 >>> 0).toString(16) + (h2 >>> 0).toString(16); };
@@ -213,8 +232,22 @@
     };
     const all = [], allJs = [], rows = [];
     const newSec = () => ({ f: 0, js: 0, tot: 0, max: 0, o12: 0, o16: 0, o33: 0, u: 0, d: 0 });
-    let sec = newSec();
+    xlOn = !!Q.xlspy; cenOn = !!Q.census; let sec = newSec();
     const WARM = +(Q.warm || 0);
+    const DS = Q.dirtyspy ? { prev: null, rows: [], px: 0, cells: 0, cam: null } : null;
+    const dirtyStep = (i) => {
+      if (!DS || (i % 3)) return;
+      const cv = host.mainCanvas, im = ctx.getImageData(0, 0, cv.width, cv.height).data;
+      const cur = new Uint32Array(im.buffer.slice(0));
+      if (DS.prev) {
+        let px = 0; const W2 = cv.width, H2 = cv.height, cell = 64, cols = Math.ceil(W2 / cell), rowsN = Math.ceil(H2 / cell), mark = new Uint8Array(cols * rowsN);
+        for (let k = 0; k < cur.length; k++) if (cur[k] !== DS.prev[k]) { px++; const x = k % W2, y = (k / W2) | 0; mark[((y / cell) | 0) * cols + ((x / cell) | 0)] = 1; }
+        let cn = 0; for (const v of mark) cn += v;
+        const f = g.camera, moved = DS.cam ? Math.hypot(f.x - DS.cam[0], f.y - DS.cam[1]) : 0;
+        DS.rows.push([i, +(px / cur.length * 100).toFixed(1), +(cn / mark.length * 100).toFixed(1), +moved.toFixed(2)]);
+      }
+      DS.cam = [g.camera.x, g.camera.y]; DS.prev = cur;
+    };
     for (let i = 0; i < SECS * 60; i++) {
       if (i === WARM * 60) { send('MEASURE_START'); await sleep(300); measuring = !!(Q.phases || Q.jsphases || Q.scope); PH.clear(); }
       if (Q.immortal && g.player && !g.player.dead) { g.player.hp = g.player.maxHp; g.player.invincibleTime = 1e9; }
@@ -225,7 +258,7 @@
       const u0 = T.u, d0 = T.d;
       const a = performance.now(); host.frame(); const b = performance.now();
       if (STRESS) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 0.02; for (let k = 0; k < STRESS; k++) ctx.drawImage(stressArt, (k % 3) - 1, 0); ctx.restore(); }
-      if (FLUSH) ctx.getImageData(0, 0, 1, 1);
+      if (Q.pace) await new Promise((r) => requestAnimationFrame(r)); else if (FLUSH) ctx.getImageData(0, 0, 1, 1); dirtyStep(i);
       if (PIX && (i % PIX === PIX - 1 || (Q.menus && [101, 120, 191, 301, 330, 391, 501, 530, 561].includes(i % 900)))) hashes.push(i + ':' + fnv(ctx.getImageData(0, 0, host.mainCanvas.width, host.mainCanvas.height).data)); if (Q.dumpf && Q.dumpf.split(',').includes(String(i))) send('DUMP ' + i + ' ' + host.mainCanvas.toDataURL('image/png'));
       const c = performance.now();
       const js = b - a, tot = c - a; all.push(tot); allJs.push(js);
@@ -249,7 +282,7 @@
     if (Q.scope) summary.scopeCallsPerFrame = Object.fromEntries([...CNT].map(([k, v]) => [k, +(v / nF).toFixed(1)]));
     const r6 = v => Math.round(v * 1e6) / 1e6, sm = (arr, f) => { let s = 0; for (const e of arr || []) if (!e.dead) s += f(e); return r6(s); };
     summary.digest = JSON.stringify([g.state, g.waveNumber, r6(g.huntElapsed || 0), g.hounds.filter(h => !h.dead).length, sm(g.hounds, h => h.x + h.y * 3), sm(g.hounds, h => h.hp), g.buildings.filter(b => !b.dead).length, sm(g.buildings, b => b.hp), r6(g.troll.x), r6(g.troll.y), r6(g.troll.hp)]);
-    summary.tintCalls = tintCalls; summary.tintMode = host.env().window.screenTintStateBN?.mode?.(); summary.probeLog = host.env().window.screenTintStateBN?.probeLog?.();
+    if (D1) summary.d1 = D1.stats; { const R = host.env().window.dirtyRedrawStateBN; if (R) summary.redraw = { state: R.state(), reason: R.reason(), label: R.label(), stats: R.stats() }; } if (Q.xlspy) summary.xlspy = [...xlspy].map(([k, e]) => [k, e[0]]).sort((x, y) => y[1] - x[1]).slice(0, 40); if (DS) summary.dirty = DS.rows; if (Q.census) summary.census = census; summary.tintCalls = tintCalls; summary.tintMode = host.env().window.screenTintStateBN?.mode?.(); summary.probeLog = host.env().window.screenTintStateBN?.probeLog?.();
     send('RESULT ' + JSON.stringify({ query: Q, summary, phases, log, rows, hashes }));
     send('__DONE__');
   } catch (e) { send('FAILED ' + (e && e.message) + ' | ' + (e && e.stack || e)); send('__DONE__'); }

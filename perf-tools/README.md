@@ -69,3 +69,21 @@ npm install
    - `restore-check.html`：确认 `save()/restore()` 会还原 `imageSmoothingEnabled`。
 
 `screen-tint.readable.js`：带完整注释的遮罩模块，内容和 `client/art163/screen-tint.js` 相同，那边只是去掉了注释和缩进。
+
+## 2026-12-02 新增（R12-PF3 局部重画这轮）
+
+| 文件 | 做什么 | 用法 |
+|---|---|---|
+| `dirty-redraw.readable.js` | 带完整注释的「只重画变化处」模块，内容和 `client/art163/dirty-redraw.js` 相同（后者用 `strip-comments.cjs` 去掉注释和缩进生成） | `node strip-comments.cjs dirty-redraw.readable.js <输出>`（需要 `h/node_modules/acorn`，或设 `ACORN=<acorn 路径>`） |
+| `energy/energy.c` | 读芯片的显卡能耗计数（不用 sudo），给 `cpurun.py` 用 | `clang -O2 -o energy energy.c -framework CoreFoundation -lIOReport`，放在 `energy/` 下即可被找到 |
+| `WebKit测试/cpurun.py` | 新增：每个 WebKit 进程用了多少焦耳（`energyJ`）、我们自己进程的显卡用时（`gpuMs`），以及整块芯片的显卡能耗（受其他程序影响，只能参考） | 同前 |
+| `WebKit测试/cmpclients.py` | 两个客户端在同一场景逐帧比对整屏像素指纹和结束状态 | `python3 cmpclients.py 1 t1 pf3 [场景,场景] [额外参数]`（1=CPU 画布，0=显卡） |
+| `WebKit测试/longcmp.py` | 8 个长局（不同种子、难度、菜单、移动镜头）的逐帧比对 | `python3 longcmp.py t1 pf3` |
+| `WebKit测试/raster.py` | 不含显示环节的每帧绘制时间对比 | `python3 raster.py 1 2 t1,pf3 'late=secs=15&ff=600' …` |
+| `WebKit测试/cmp_energy.py` | 按真实 60 帧播放的每帧能耗对比 | `python3 cmp_energy.py 1 10 2 t1,pf3 'late=ff=600' …` |
+| `WebKit测试/threads.py` | 播放时每个 WebKit 线程的 CPU 时间 | `python3 threads.py 1 pf3 '&cam=busy'` |
+| `www/special.html`、`redraw.html` | 局部重画模块的随机画面测试：每类调用、混合画面、以及读写像素/裁剪/渐变/阴影/改画布大小/报错等特殊调用（同一程序跑在「有模块」和「无模块」两个画布上，逐像素和逐个读回值比对） | `WK_NOACCEL=1 ./wkrun "http://127.0.0.1:8766/special.html?n=24&f=60" 900`；`redraw.html?ptypes=1`、`redraw.html?w=480&h=640&opn=60&nm=3&fl=BC&nograd=1&n=60&f=40`。先把模块复制为 `www/redraw.js` |
+| `www/clip.html` | 各类画布调用在不同裁剪区域下是否和不裁剪逐位一致 | `clip.html?n=120&v=a,d,e` |
+| `www/idle.html`、`calls.html` | 几乎不画东西时的固定开销、每种画布调用的单次开销 | 直接打开 |
+
+`driver.js` 新增参数：`pace=1`（按真实 60 帧播放，配 `flush=0`）、`dumphome=N`（首页画 N 帧后输出截图）、`d1*` 系列（早期原型用，可忽略）。

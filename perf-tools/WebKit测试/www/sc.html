@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><script>
+const send = (s) => { try { webkit.messageHandlers.log.postMessage(String(s)); } catch (e) {} };
+const req = new XMLHttpRequest(); req.open('GET', '/redraw.js', false); req.send(); const module = { exports: {} }; new Function('module', 'exports', 'require', req.responseText)(module, module.exports, () => ({}));
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+for (let i = 0; i < 3; i++) { const t = performance.now(); const r = module.exports.selfCheck(mk); send('SELFCHECK [' + r + '] ' + (performance.now() - t).toFixed(1) + ' ms'); }
+send('__DONE__');
+</script>

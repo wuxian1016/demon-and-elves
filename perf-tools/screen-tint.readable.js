@@ -28,7 +28,7 @@ const W = 1024,
 module.exports = function (env) {
   let mode = null,
     probe = null,
-    layer = null,
+    layers = [],
     timer = null,
     ok = null,
     probeLog = null;
@@ -113,9 +113,8 @@ module.exports = function (env) {
   }
   function release() {
     timer = null;
-    if (!layer) return;
-    if (now() - layer.used >= 3000) layer = null;
-    else timer = setTimeout(release, 3000);
+    layers = layers.filter((l) => now() - l.used < 3000);
+    if (layers.length) timer = setTimeout(release, 3000);
   }
   function tint(ctx, color, w, h) {
     if (mode !== 'image' || (ok && !ok.has(color)) || typeof ctx.getTransform !== 'function') return false;
@@ -138,8 +137,13 @@ module.exports = function (env) {
       dw = m.a * w,
       dh = m.d * h;
     if (![x, y, dw, dh].every(Number.isInteger) || dw <= 0 || dh <= 0) return false;
-    if (!layer || layer.color !== color || layer.w !== dw || layer.h !== dh) {
-      const art = (layer && layer.art) || env.document.createElement('canvas');
+    // one layer per colour, at most two: a colour is never repainted after it was used in a frame, otherwise PERF-D1 (dirty-redraw.js)
+    // would see its source change mid-frame and fall back to a full repaint of every such frame
+    let layer = layers.find((l) => l.color === color && l.w === dw && l.h === dh);
+    if (!layer) {
+      layer = layers.length < 2 ? { art: env.document.createElement('canvas'), used: 0 } : layers[0].used <= layers[1].used ? layers[0] : layers[1];
+      if (layers.indexOf(layer) < 0) layers.push(layer);
+      const art = layer.art;
       art.width = dw;
       art.height = dh;
       const c = art.getContext('2d');
@@ -149,7 +153,9 @@ module.exports = function (env) {
       c.globalCompositeOperation = 'source-over';
       c.fillStyle = color;
       c.fillRect(0, 0, dw, dh);
-      layer = { art, color, w: dw, h: dh, used: 0 };
+      layer.color = color;
+      layer.w = dw;
+      layer.h = dh;
     }
     layer.used = now();
     if (!timer) timer = setTimeout(release, 3000);
@@ -160,5 +166,5 @@ module.exports = function (env) {
     ctx.restore();
     return true;
   }
-  return { tint, step, mode: () => mode, probeLog: () => probeLog, layerBytes: () => (layer ? layer.w * layer.h * 4 : 0) };
+  return { tint, step, mode: () => mode, probeLog: () => probeLog, layerBytes: () => layers.reduce((n, l) => n + l.w * l.h * 4, 0) };
 };

@@ -1,8 +1,8 @@
 'use strict';
 // PERF-T1 (11-25): full-screen translucent overlays. On a CPU-rasterized canvas a full-screen translucent fillRect costs ~5x
 // a blit of a same-size canvas pre-filled with that colour. Blit only if an on-device probe (one step per loading/home frame)
-// finds fills clearly slower AND blit==fill pixel for pixel for each colour below; else the original fillRect. ~5 MB layer,
-// freed 3 s after use. Readable copy with notes: perf-tools/screen-tint.readable.js
+// finds fills clearly slower AND blit==fill pixel for pixel for each colour below; else the original fillRect. ~5 MB per layer
+// (one per colour, at most two), freed 3 s after use. Readable copy with notes: perf-tools/screen-tint.readable.js
 const COLORS = [
 'rgba(129, 212, 250, 0.15)',
 'rgba(0,0,0,.38)',
@@ -22,7 +22,7 @@ SH = 4;
 module.exports = function (env) {
 let mode = null,
 probe = null,
-layer = null,
+layers = [],
 timer = null,
 ok = null,
 probeLog = null;
@@ -107,9 +107,8 @@ return decide('fill', 'error');
 }
 function release() {
 timer = null;
-if (!layer) return;
-if (now() - layer.used >= 3000) layer = null;
-else timer = setTimeout(release, 3000);
+layers = layers.filter((l) => now() - l.used < 3000);
+if (layers.length) timer = setTimeout(release, 3000);
 }
 function tint(ctx, color, w, h) {
 if (mode !== 'image' || (ok && !ok.has(color)) || typeof ctx.getTransform !== 'function') return false;
@@ -132,8 +131,12 @@ y = m.f,
 dw = m.a * w,
 dh = m.d * h;
 if (![x, y, dw, dh].every(Number.isInteger) || dw <= 0 || dh <= 0) return false;
-if (!layer || layer.color !== color || layer.w !== dw || layer.h !== dh) {
-const art = (layer && layer.art) || env.document.createElement('canvas');
+let layer = layers.find((l) => l.color === color && l.w === dw && l.h === dh);
+if (!layer) {
+// at most two layers; a third colour reuses the least recently used one
+layer = layers.length < 2 ? { art: env.document.createElement('canvas'), used: 0 } : layers[0].used <= layers[1].used ? layers[0] : layers[1];
+if (layers.indexOf(layer) < 0) layers.push(layer);
+const art = layer.art;
 art.width = dw;
 art.height = dh;
 const c = art.getContext('2d');
@@ -143,7 +146,9 @@ c.globalAlpha = 1;
 c.globalCompositeOperation = 'source-over';
 c.fillStyle = color;
 c.fillRect(0, 0, dw, dh);
-layer = { art, color, w: dw, h: dh, used: 0 };
+layer.color = color;
+layer.w = dw;
+layer.h = dh;
 }
 layer.used = now();
 if (!timer) timer = setTimeout(release, 3000);
@@ -154,5 +159,5 @@ ctx.drawImage(layer.art, x, y);
 ctx.restore();
 return true;
 }
-return { tint, step, mode: () => mode, probeLog: () => probeLog, layerBytes: () => (layer ? layer.w * layer.h * 4 : 0) };
+return { tint, step, mode: () => mode, probeLog: () => probeLog, layerBytes: () => layers.reduce((n, l) => n + l.w * l.h * 4, 0) };
 };

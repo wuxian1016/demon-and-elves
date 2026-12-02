@@ -1,0 +1,8 @@
+prep+hunt seed150 menus      hashes 312 different 0 [] | state same True | mean ms 4.38 -> 2.48 | on rec 6502 part 6188 skip 0 full 310 {'not cleared': 4, 'shadow': 147, 'forced': 9, 'area': 95, 'first': 48, 'main canvas read': 2, 'unsafe clip': 137}
+prep+hunt seed7              hashes 240 different 0 [] | state same True | mean ms 3.08 -> 1.76 | on rec 6194 part 5969 skip 0 full 221 {'not cleared': 4, 'shadow': 143, 'forced': 1, 'area': 51, 'unsafe gradient': 56, 'first': 74}
+late seed42 busycam menus    hashes 216 different 0 [] | state same True | mean ms 3.64 -> 3.20 | on rec 2237 part 1942 skip 0 full 291 {'not cleared': 4, 'shadow': 144, 'forced': 5, 'area': 136, 'first': 90, 'main canvas read': 1, 'unsafe clip': 58}
+late seed9 static            hashes 180 different 0 [] | state same True | mean ms 2.37 -> 1.63 | on rec 3721 part 3673 skip 13 full 31 {'not cleared': 4, 'shadow': 142, 'forced': 1}
+wave10 seed99                hashes 216 different 0 [] | state same True | mean ms 2.30 -> 1.44 | on rec 3542 part 3485 skip 17 full 36 {'not cleared': 4, 'shadow': 144, 'forced': 5, 'area': 6, 'main canvas read': 1}
+normal difficulty            hashes 180 different 0 [] | state same True | mean ms 1.76 -> 0.90 | on rec 3708 part 3671 skip 0 full 33 {'not cleared': 4, 'shadow': 147, 'forced': 1, 'area': 1, 'first': 1}
+allies0                      hashes 3 different 0 [] | state same True | mean ms 0.35 -> 0.36 | on rec 0 part 0 skip 0 full 0 {'shadow': 151}
+mid busycam                  hashes 180 different 0 [] | state same True | mean ms 3.88 -> 3.71 | on rec 1161 part 597 skip 1 full 559 {'not cleared': 4, 'shadow': 147, 'forced': 1, 'area': 185, 'first': 209, 'unsafe clip': 164}

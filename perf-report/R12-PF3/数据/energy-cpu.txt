@@ -1,0 +1,8 @@
+late         t1    GPUproc 4.52 ms 25.05 mJ | web 1.00 ms 3.67 mJ | total 28.73 mJ/frame = 1724 mW | frame mean 16.66 p95 17.51 ms
+late         pf3   GPUproc 2.14 ms 4.72 mJ | web 2.07 ms 2.16 mJ | total 6.88 mJ/frame = 412 mW | frame mean 16.64 p95 18.10 ms
+prep         t1    GPUproc 7.08 ms 47.73 mJ | web 1.25 ms 5.55 mJ | total 53.28 mJ/frame = 3197 mW | frame mean 16.68 p95 17.97 ms
+prep         pf3   GPUproc 4.93 ms 28.63 mJ | web 1.46 ms 6.05 mJ | total 34.68 mJ/frame = 2081 mW | frame mean 16.66 p95 17.60 ms
+hunt         t1    GPUproc 5.01 ms 32.44 mJ | web 1.48 ms 6.81 mJ | total 39.25 mJ/frame = 2355 mW | frame mean 16.68 p95 17.52 ms
+hunt         pf3   GPUproc 3.77 ms 19.10 mJ | web 1.68 ms 6.54 mJ | total 25.64 mJ/frame = 1538 mW | frame mean 16.66 p95 17.45 ms
+late-busy    t1    GPUproc 6.06 ms 41.08 mJ | web 1.48 ms 6.59 mJ | total 47.67 mJ/frame = 2860 mW | frame mean 16.68 p95 17.83 ms
+late-busy    pf3   GPUproc 5.78 ms 38.71 mJ | web 1.66 ms 7.82 mJ | total 46.52 mJ/frame = 2791 mW | frame mean 16.66 p95 17.65 ms

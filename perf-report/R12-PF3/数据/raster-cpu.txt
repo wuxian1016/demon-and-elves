@@ -1,0 +1,6 @@
+late        t1: frame 1.37 ms (p95 1.77), GPU-process 1.03 ms, web-process 0.54 ms, js 0.35 | pf3: frame 0.49 ms (p95 1.23), GPU-process 0.13 ms, web-process 0.57 ms, js 0.36 | GPU-process -87%
+prep        t1: frame 4.03 ms (p95 4.59), GPU-process 3.76 ms, web-process 0.78 ms, js 0.38 | pf3: frame 1.77 ms (p95 3.21), GPU-process 1.39 ms, web-process 0.84 ms, js 0.42 | GPU-process -63%
+prep-menus  t1: frame 4.70 ms (p95 9.42), GPU-process 4.46 ms, web-process 0.72 ms, js 0.36 | pf3: frame 2.08 ms (p95 3.44), GPU-process 1.72 ms, web-process 0.73 ms, js 0.40 | GPU-process -62%
+hunt        t1: frame 2.30 ms (p95 3.25), GPU-process 1.76 ms, web-process 1.02 ms, js 0.67 | pf3: frame 0.95 ms (p95 2.00), GPU-process 0.29 ms, web-process 1.07 ms, js 0.68 | GPU-process -83%
+mid         t1: frame 1.56 ms (p95 2.19), GPU-process 1.23 ms, web-process 0.62 ms, js 0.36 | pf3: frame 0.78 ms (p95 1.64), GPU-process 0.38 ms, web-process 0.72 ms, js 0.42 | GPU-process -69%
+late-busycam t1: frame 3.20 ms (p95 5.12), GPU-process 2.88 ms, web-process 0.99 ms, js 0.79 | pf3: frame 3.08 ms (p95 5.13), GPU-process 2.65 ms, web-process 1.15 ms, js 0.79 | GPU-process -8%

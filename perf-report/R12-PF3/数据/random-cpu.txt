@@ -1,0 +1,8 @@
+safe ops: scenes 24 with a difference 0 worst 0 | {"partial":1392,"recorded":1440,"full":48,"skipped":0} {"forced":24,"area":24}
+all ops: scenes 24 with a difference 0 worst 0 | {"partial":0,"recorded":120,"full":120,"skipped":0} {"shadow":1320,"forced":2,"area":2,"unsafe gradient":116}
+specials: scenes 24 with a difference 0 worst 0 | {"partial":0,"recorded":86,"full":86,"skipped":0} {"shadow":1213,"call getImageData":54,"call putImageData":27,"main canvas read":27,"composite copy":18,"source changed":15,"forced":2,"area":6,"first":28,"unsafe gradient":50}
+resize: scenes 24 with a difference 0 worst 0 | {"partial":0,"recorded":120,"full":120,"skipped":0} {"shadow":1320,"forced":12,"area":12,"unsafe gradient":96}
+specials+resize: scenes 24 with a difference 0 worst 0 | {"partial":0,"recorded":86,"full":86,"skipped":0} {"shadow":1213,"call getImageData":54,"call putImageData":27,"main canvas read":27,"composite copy":18,"source changed":15,"forced":12,"area":12,"first":24,"unsafe gradient":38}
+DONE scenes 60 with differences 0 | recorded 2400 partial 1312 full 120 skipped 968
+DONE scenes 40 with differences 0 | recorded 1600 partial 284 full 681 skipped 635
+0 0/12 0;1 0/12 0;2 0/12 0;3 0/12 0;4 0/12 0;5 0/12 0;6 0/12 0;7 0/12 0;8 0/12 0;9 0/12 0;10 0/12 0;11 0/12 0;12 0/12 0;13 0/12 0;
